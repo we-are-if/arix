@@ -3914,7 +3914,11 @@ export default function App() {
           session={session}
           language={language}
           initialAction={approvalEditorIntent}
-          allowApproval={approvalEntrySource === "forms"}
+          allowApproval={approvalEntrySource === "forms" || Boolean(
+            pdfOrder &&
+            approvalEditorIntent === "approve" &&
+            activeApprovalOrder.id === pdfOrder.id,
+          )}
           previewOnly={approvalPreviewOnly}
           singleDocument={approvalSingleDocument}
           approvalTransitionOnly={Boolean(
