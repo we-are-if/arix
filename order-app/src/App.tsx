@@ -10501,6 +10501,7 @@ function CustomersManagementPage({
   const [activePriceCategory, setActivePriceCategory] = useState("all");
   const [showOnlyPricedProducts, setShowOnlyPricedProducts] = useState(false);
   const [mobilePriceToolsOpen, setMobilePriceToolsOpen] = useState(false);
+  const [mobileProductSearchOpen, setMobileProductSearchOpen] = useState(false);
   const [collapsedCategories, setCollapsedCategories] = useState<Record<string, boolean>>({});
   const [groupPriceInputs, setGroupPriceInputs] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
@@ -11299,16 +11300,16 @@ function CustomersManagementPage({
           <>
             <header className={`customers-main-header ${detailSubTab === "prices" ? "is-price-tab" : ""}`}>
               <div className="customers-main-header-left">
-                <button
-                  type="button"
-                  className="customers-mobile-back-btn"
-                  onClick={() => setMobileDetailOpen(false)}
-                >
-                  <ArrowLeft size={16} aria-hidden="true" />
-                  <span>Müşterilere dön</span>
-                </button>
                 <div className="customers-main-identity">
                   <div className="customers-main-title-row">
+                    <button
+                      type="button"
+                      className="customers-mobile-back-btn"
+                      onClick={() => setMobileDetailOpen(false)}
+                      aria-label="Müşterilere dön"
+                    >
+                      <ArrowLeft size={16} aria-hidden="true" />
+                    </button>
                     <h1>{customerNameDraft || selectedCustomer.name}</h1>
                     <span className={`customer-type-badge ${selectedCustomer.customerType === "foreign" ? "is-export" : "is-domestic"}`}>
                       {selectedCustomer.customerType === "foreign" ? `İhracat · ${customerCountryDraft || selectedCustomer.country || "Yurtdışı"}` : "Yurtiçi Müşteri"}
@@ -11317,13 +11318,16 @@ function CustomersManagementPage({
                       {pricedProductCount} / {products.length} ürün fiyatlı
                     </span>
                   </div>
-                  <p>
-                    {[
-                      customerSalesRepresentativeDraft && `Temsilci: ${customerSalesRepresentativeDraft}`,
-                      customerContactDraft && `Yetkili: ${customerContactDraft}`,
-                      customerPhoneDraft,
-                      [customerAddressLine1Draft, customerAddressLine2Draft].filter(Boolean).join(" · "),
-                    ].filter(Boolean).join(" • ") || "Adres veya iletişim detayı girilmemiş"}
+                  <p className="customers-main-meta">
+                    {customerSalesRepresentativeDraft && <span><b>Temsilci:</b> {customerSalesRepresentativeDraft}</span>}
+                    {customerContactDraft && <span><b>Yetkili:</b> {customerContactDraft}</span>}
+                    {customerPhoneDraft && <span>{customerPhoneDraft}</span>}
+                    {[customerAddressLine1Draft, customerAddressLine2Draft].filter(Boolean).length > 0 && (
+                      <span>{[customerAddressLine1Draft, customerAddressLine2Draft].filter(Boolean).join(" · ")}</span>
+                    )}
+                    {!customerSalesRepresentativeDraft && !customerContactDraft && !customerPhoneDraft && !customerAddressLine1Draft && !customerAddressLine2Draft && (
+                      <span>Adres veya iletişim detayı girilmemiş</span>
+                    )}
                   </p>
                 </div>
               </div>
@@ -11413,6 +11417,25 @@ function CustomersManagementPage({
                   </div>
                   <span className={draftChangeCount ? "is-dirty" : "is-saved"}>{draftChangeCount ? "Taslak" : "Kayıtlı"}</span>
                 </div>
+                <div className="customers-mobile-price-actions">
+                  {canEditCustomers && (
+                    <button type="button" className="secondary" disabled={busy || draftChangeCount === 0} onClick={() => void saveCustomerPrices()}>
+                      <Check size={15} aria-hidden="true" />
+                      <span>{busy ? "Kaydediliyor…" : "Taslağı kaydet"}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="primary"
+                    onClick={() => {
+                      setSelectedQuoteId("");
+                      setDetailSubTab("quotes");
+                    }}
+                  >
+                    <FileText size={15} aria-hidden="true" />
+                    <span>Teklife geç</span>
+                  </button>
+                </div>
                 <div className="customers-bulk-toolbar">
                   {selectedCustomer.customerType === "foreign" && (
                     <div className="customers-price-list-switcher" role="tablist">
@@ -11433,7 +11456,7 @@ function CustomersManagementPage({
                     </div>
                   )}
 
-                  <label className="customers-product-filter">
+                  <label className="customers-product-filter customers-product-filter-desktop">
                     <Search size={14} aria-hidden="true" />
                     <input
                       placeholder="Ürün kodu veya adıyla filtrele…"
@@ -11528,12 +11551,37 @@ function CustomersManagementPage({
                   </div>
                   <button
                     type="button"
+                    className={`customers-mobile-search-toggle ${mobileProductSearchOpen || productSearch ? "active" : ""}`}
+                    onClick={() => setMobileProductSearchOpen((current) => !current)}
+                    aria-expanded={mobileProductSearchOpen}
+                    aria-label="Ürün ara"
+                  >
+                    {mobileProductSearchOpen ? <X size={15} aria-hidden="true" /> : <Search size={15} aria-hidden="true" />}
+                  </button>
+                  <button
+                    type="button"
                     className={`customers-priced-only-toggle ${showOnlyPricedProducts ? "active" : ""}`}
                     onClick={() => setShowOnlyPricedProducts((current) => !current)}
                   >
                     <Check size={14} aria-hidden="true" />
                     Fiyatlılar
                   </button>
+                  {mobileProductSearchOpen && (
+                    <label className="customers-product-filter customers-product-filter-mobile">
+                      <Search size={14} aria-hidden="true" />
+                      <input
+                        autoFocus
+                        placeholder="Ürün kodu veya adı…"
+                        value={productSearch}
+                        onChange={(e) => setProductSearch(e.target.value)}
+                      />
+                      {productSearch && (
+                        <button type="button" aria-label="Aramayı temizle" onClick={() => setProductSearch("")}>
+                          <X size={14} aria-hidden="true" />
+                        </button>
+                      )}
+                    </label>
+                  )}
                 </div>
 
                 <div className="customers-category-grid">
@@ -11629,29 +11677,6 @@ function CustomersManagementPage({
                   )}
                 </div>
 
-                <div className="customers-mobile-price-dock">
-                  <div>
-                    <b>{pricedProductCount} fiyat</b>
-                    <span>{draftChangeCount ? `${draftChangeCount} değişiklik kaydedilmedi` : "Taslak güncel"}</span>
-                  </div>
-                  {canEditCustomers && (
-                    <button type="button" className="secondary" disabled={busy || draftChangeCount === 0} onClick={() => void saveCustomerPrices()}>
-                      <Check size={16} aria-hidden="true" />
-                      <span>{busy ? "Kaydediliyor…" : "Taslağı kaydet"}</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="primary"
-                    onClick={() => {
-                      setSelectedQuoteId("");
-                      setDetailSubTab("quotes");
-                    }}
-                  >
-                    <FileText size={16} aria-hidden="true" />
-                    <span>Teklife geç</span>
-                  </button>
-                </div>
               </div>
             )}
 
@@ -11697,7 +11722,10 @@ function CustomersManagementPage({
                             type="button"
                             key={qItem.id}
                             className={`customer-quote-rev-card ${isActive ? "active" : ""}`}
-                            onClick={() => setSelectedQuoteId(qItem.id)}
+                            onClick={() => {
+                              setSelectedQuoteId(qItem.id);
+                              setPriceListPdfOpen(true);
+                            }}
                           >
                             <div className="customer-quote-rev-top">
                               <b>{qItem.quoteNumber}</b>
@@ -12077,12 +12105,25 @@ function CustomersManagementPage({
 
       {priceListPdfOpen && selectedCustomer && (
         <Modal
-          title="AriX Fiyat Teklifi PDF"
-          subtitle={`${customerNameDraft || selectedCustomer.name} · 3 sütunlu A4 fiyat teklifi`}
-          onClose={() => !priceListPdfBusy && setPriceListPdfOpen(false)}
+          title={selectedQuoteRecord ? selectedQuoteRecord.quoteNumber : "AriX Fiyat Teklifi PDF"}
+          subtitle={selectedQuoteRecord
+            ? `${selectedQuoteRecord.customerSnapshot?.name || customerNameDraft || selectedCustomer.name} · Kayıtlı revizyon PDF önizlemesi`
+            : `${customerNameDraft || selectedCustomer.name} · 3 sütunlu A4 fiyat teklifi`}
+          onClose={() => {
+            if (priceListPdfBusy) return;
+            setPriceListPdfOpen(false);
+            if (selectedQuoteRecord) setSelectedQuoteId("");
+          }}
           className="price-list-pdf-modal"
         >
-          <div className="price-list-pdf-controls">
+          {selectedQuoteRecord ? (
+            <div className="price-list-pdf-controls price-list-pdf-readonly-bar">
+              <span className="quote-rev-badge is-latest">Kayıtlı revizyon · Salt okunur</span>
+              <button type="button" className="primary" disabled={priceListPdfBusy} onClick={() => void downloadPriceListPdf(selectedQuoteRecord)}>
+                <Download aria-hidden="true" /> {priceListPdfBusy ? "PDF hazırlanıyor…" : "PDF İndir"}
+              </button>
+            </div>
+          ) : <div className="price-list-pdf-controls">
             <div className="price-list-layout-field">
               <span>Belge görünümü</span>
               <div className="price-list-layout-switch" role="group" aria-label="Belge görünümü">
@@ -12126,8 +12167,8 @@ function CustomersManagementPage({
             <button type="button" className="primary" disabled={priceListPdfBusy} onClick={() => void downloadPriceListPdf()}>
               <Download aria-hidden="true" /> {priceListPdfBusy ? "PDF hazırlanıyor…" : "PDF İndir"}
             </button>
-          </div>
-          <div className="field price-list-terms-field" style={{ marginBottom: 10 }}>
+          </div>}
+          {!selectedQuoteRecord && <div className="field price-list-terms-field" style={{ marginBottom: 10 }}>
             <div className="price-list-terms-toolbar">
               <span>Genel koşullar (PDF alt metni)</span>
               <div className="price-list-terms-lang-pills" role="group" aria-label="Genel koşullar dili">
@@ -12164,29 +12205,29 @@ function CustomersManagementPage({
               </div>
             </div>
             <textarea rows={3} value={priceListPdfTerms} onChange={(e) => setPriceListPdfTerms(e.target.value)} />
-          </div>
+          </div>}
           <div className="price-list-pdf-preview-scroll">
             <PriceListPdfDocumentPages
               stageRef={priceListPdfStageRef}
               printSettings={printSettings}
               selectedCustomer={selectedCustomer}
-              customerName={customerNameDraft}
-              customerContact={customerContactDraft}
-              customerPhone={customerPhoneDraft}
-              customerEmail={customerEmailDraft}
-              customerSalesRepresentative={customerSalesRepresentativeDraft}
-              customerCountry={customerCountryDraft}
-              customerAddressLine1={customerAddressLine1Draft}
-              customerAddressLine2={customerAddressLine2Draft}
-              priceListPdfSource={priceListPdfSource}
-              priceListPdfCurrency={priceListPdfCurrency}
-              priceListPdfDate={priceListPdfDate}
-              priceListPdfTerms={priceListPdfTerms}
-              priceListPdfTermsLang={priceListPdfTermsLang}
+              customerName={selectedQuoteRecord?.customerSnapshot?.name || customerNameDraft}
+              customerContact={selectedQuoteRecord?.customerSnapshot?.contact ?? customerContactDraft}
+              customerPhone={selectedQuoteRecord?.customerSnapshot?.phone ?? customerPhoneDraft}
+              customerEmail={selectedQuoteRecord?.customerSnapshot?.email ?? customerEmailDraft}
+              customerSalesRepresentative={selectedQuoteRecord?.customerSnapshot?.salesRepresentative ?? customerSalesRepresentativeDraft}
+              customerCountry={selectedQuoteRecord?.customerSnapshot?.country ?? customerCountryDraft}
+              customerAddressLine1={selectedQuoteRecord?.customerSnapshot?.addressLine1 ?? customerAddressLine1Draft}
+              customerAddressLine2={selectedQuoteRecord?.customerSnapshot?.addressLine2 ?? customerAddressLine2Draft}
+              priceListPdfSource={effectivePdfSource}
+              priceListPdfCurrency={effectivePdfCurrency}
+              priceListPdfDate={effectivePdfDate}
+              priceListPdfTerms={effectivePdfTerms}
+              priceListPdfTermsLang={effectivePdfTermsLang}
               priceListColumns={priceListColumns}
-              quoteNumberOverride={nextRevisionPreviewNumber}
-              layoutVariant={priceListPdfLayout}
-              recordedByOverride={session.name}
+              quoteNumberOverride={selectedQuoteRecord?.quoteNumber || nextRevisionPreviewNumber}
+              layoutVariant={effectivePdfLayout}
+              recordedByOverride={selectedQuoteRecord?.createdBy || session.name}
             />
           </div>
         </Modal>
