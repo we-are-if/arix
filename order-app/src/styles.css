@@ -15623,6 +15623,68 @@ textarea {
   display: none;
 }
 
+.customer-quotes-compact-hub {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 92px;
+  padding: 16px;
+  border: 1px solid #dbe2ea;
+  border-radius: 16px;
+  background: linear-gradient(135deg, #f8fafc, #eef2ff);
+}
+
+.customer-quotes-compact-icon {
+  display: inline-grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 13px;
+  background: #e0e7ff;
+  color: #4f46e5;
+}
+
+.customer-quotes-compact-hub > div:nth-child(2) {
+  min-width: 0;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.customer-quotes-compact-hub b {
+  color: #172554;
+  font-size: 14px;
+}
+
+.customer-quotes-compact-hub span {
+  color: #64748b;
+  font-size: 11.5px;
+}
+
+.customer-quotes-compact-hub > button {
+  flex: 0 0 auto;
+}
+
+.price-list-pdf-readonly-bar {
+  justify-content: space-between;
+}
+
+.price-list-pdf-readonly-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-left: auto;
+}
+
+.price-list-pdf-readonly-actions > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
 .customers-bulk-actions-row {
   display: flex;
   align-items: center;
@@ -16149,6 +16211,66 @@ textarea {
     border-radius: 11px !important;
     font-size: 11.5px !important;
     font-weight: 750;
+  }
+
+  .customers-quotes-layout {
+    display: flex;
+    flex-direction: column-reverse;
+    gap: 8px;
+  }
+
+  .customer-quotes-compact-hub {
+    min-height: auto;
+    padding: 10px;
+    border-radius: 13px;
+  }
+
+  .customer-quotes-compact-icon {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+  }
+
+  .customer-quotes-compact-hub span {
+    display: none;
+  }
+
+  .customer-quotes-compact-hub > button {
+    min-height: 36px;
+    padding: 0 10px !important;
+    font-size: 11.5px !important;
+  }
+
+  .price-list-pdf-readonly-bar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 7px;
+    padding: 7px;
+  }
+
+  .price-list-pdf-readonly-bar .price-list-layout-switch {
+    min-width: 0;
+  }
+
+  .price-list-pdf-readonly-bar .price-list-layout-btn {
+    min-height: 36px;
+    padding: 0 8px;
+    font-size: 10.5px;
+  }
+
+  .price-list-pdf-readonly-actions {
+    gap: 5px;
+  }
+
+  .price-list-pdf-readonly-actions > button {
+    width: 38px;
+    min-width: 38px;
+    height: 36px;
+    padding: 0 !important;
+  }
+
+  .price-list-pdf-readonly-actions > button span {
+    display: none;
   }
 
   .customers-product-filter {

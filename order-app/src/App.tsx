@@ -10232,6 +10232,7 @@ async function renderAndDownloadPriceListPdf(
   customerName: string,
   priceListPdfDate: string,
   quoteNumberSuffix?: string,
+  action: "download" | "share" | "print" = "download",
 ) {
   await document.fonts.ready;
   await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
@@ -10456,7 +10457,17 @@ async function renderAndDownloadPriceListPdf(
     throw new Error(payload.error || "Fiyat teklifi PDF oluşturulamadı.");
   }
   const blob = await response.blob();
+  const file = new File([blob], filename, { type: "application/pdf" });
+  if (action === "share" && navigator.share && (!navigator.canShare || navigator.canShare({ files: [file] }))) {
+    await navigator.share({ files: [file], title: filename });
+    return;
+  }
   const url = URL.createObjectURL(blob);
+  if (action === "print") {
+    window.open(url, "_blank", "noopener,noreferrer");
+    window.setTimeout(() => URL.revokeObjectURL(url), 120_000);
+    return;
+  }
   const anchor = document.createElement("a");
   anchor.href = url;
   anchor.download = filename;
@@ -11018,15 +11029,14 @@ function CustomersManagementPage({
     if (!selectedCustomer || !selectedQuoteId) return null;
     return (selectedCustomer.priceQuotes ?? []).find((item) => item.id === selectedQuoteId) ?? null;
   }, [selectedCustomer, selectedQuoteId]);
+  const showLegacyQuoteWorkspace = selectedQuoteId === "__legacy_workspace__";
 
   const effectivePdfSource = selectedQuoteRecord ? selectedQuoteRecord.priceSource : priceListPdfSource;
   const effectivePdfCurrency = selectedQuoteRecord ? selectedQuoteRecord.currency : priceListPdfCurrency;
   const effectivePdfDate = selectedQuoteRecord ? selectedQuoteRecord.date : priceListPdfDate;
   const effectivePdfTermsLang = selectedQuoteRecord ? selectedQuoteRecord.termsLanguage : priceListPdfTermsLang;
   const effectivePdfTerms = selectedQuoteRecord ? selectedQuoteRecord.termsText : priceListPdfTerms;
-  const effectivePdfLayout: PriceListLayoutVariant = selectedQuoteRecord
-    ? (selectedQuoteRecord.layoutVariant || "classic")
-    : priceListPdfLayout;
+  const effectivePdfLayout: PriceListLayoutVariant = priceListPdfLayout;
 
   const nextRevisionPreviewNumber = useMemo(() => {
     const existingQuotes = selectedCustomer?.priceQuotes ?? [];
@@ -11083,7 +11093,10 @@ function CustomersManagementPage({
     return saved?.quote ?? null;
   };
 
-  const downloadPriceListPdf = async (recordOverride?: CustomerPriceQuoteRecord | null) => {
+  const downloadPriceListPdf = async (
+    recordOverride?: CustomerPriceQuoteRecord | null,
+    action: "download" | "share" | "print" = "download",
+  ) => {
     const stage = priceListPdfStageRef.current;
     if (!stage || priceListPdfBusy || !selectedCustomer) return;
     setPriceListPdfBusy(true);
@@ -11102,6 +11115,7 @@ function CustomersManagementPage({
         targetRecord?.customerSnapshot?.name || customerNameDraft || selectedCustomer.name || "Musteri",
         targetRecord?.date || priceListPdfDate,
         quoteNum,
+        action,
       );
       if (!targetRecord) {
         setSuccess(`${quoteNum} numaralı fiyat teklifi kaydedildi ve PDF indirildi.`);
@@ -11692,7 +11706,10 @@ function CustomersManagementPage({
                       <button
                         type="button"
                         className={`secondary compact-btn ${!selectedQuoteId ? "active" : ""}`}
-                        onClick={() => setSelectedQuoteId("")}
+                        onClick={() => {
+                          setSelectedQuoteId("");
+                          setPriceListPdfOpen(true);
+                        }}
                       >
                         <Plus size={14} aria-hidden="true" />
                         <span>Güncel Teklif</span>
@@ -11703,7 +11720,10 @@ function CustomersManagementPage({
                       <button
                         type="button"
                         className={`customer-quote-rev-card is-live ${!selectedQuoteId ? "active" : ""}`}
-                        onClick={() => setSelectedQuoteId("")}
+                        onClick={() => {
+                          setSelectedQuoteId("");
+                          setPriceListPdfOpen(true);
+                        }}
                       >
                         <div className="customer-quote-rev-top">
                           <b>{nextRevisionPreviewNumber}</b>
@@ -11724,6 +11744,7 @@ function CustomersManagementPage({
                             className={`customer-quote-rev-card ${isActive ? "active" : ""}`}
                             onClick={() => {
                               setSelectedQuoteId(qItem.id);
+                              setPriceListPdfLayout(qItem.layoutVariant || "classic");
                               setPriceListPdfOpen(true);
                             }}
                           >
@@ -11754,6 +11775,25 @@ function CustomersManagementPage({
                   </aside>
 
                   <div className="customers-quotes-main">
+                    <div className="customer-quotes-compact-hub">
+                      <div className="customer-quotes-compact-icon"><FileText size={22} aria-hidden="true" /></div>
+                      <div>
+                        <b>Fiyat teklifi hazırla</b>
+                        <span>Belge görünümü, para birimi ve koşulları teklif penceresinde seçin.</span>
+                      </div>
+                      <button
+                        type="button"
+                        className="primary"
+                        onClick={() => {
+                          setSelectedQuoteId("");
+                          setPriceListPdfOpen(true);
+                        }}
+                      >
+                        <Plus size={16} aria-hidden="true" />
+                        Yeni teklif
+                      </button>
+                    </div>
+                    {showLegacyQuoteWorkspace && <>
                     {selectedQuoteRecord ? (
                       <div className="customer-quote-snapshot-banner">
                         <div className="customer-quote-snapshot-info">
@@ -11970,6 +12010,7 @@ function CustomersManagementPage({
                         recordedByOverride={selectedQuoteRecord?.createdBy || session.name}
                       />
                     </div>
+                    </>}
                   </div>
                 </div>
               </div>
@@ -12118,10 +12159,35 @@ function CustomersManagementPage({
         >
           {selectedQuoteRecord ? (
             <div className="price-list-pdf-controls price-list-pdf-readonly-bar">
-              <span className="quote-rev-badge is-latest">Kayıtlı revizyon · Salt okunur</span>
-              <button type="button" className="primary" disabled={priceListPdfBusy} onClick={() => void downloadPriceListPdf(selectedQuoteRecord)}>
-                <Download aria-hidden="true" /> {priceListPdfBusy ? "PDF hazırlanıyor…" : "PDF İndir"}
-              </button>
+              <div className="price-list-layout-switch" role="group" aria-label="Belge görünümü">
+                <button
+                  type="button"
+                  className={`price-list-layout-btn ${priceListPdfLayout === "classic" ? "active" : ""}`}
+                  onClick={() => setPriceListPdfLayout("classic")}
+                >
+                  Klasik
+                </button>
+                <button
+                  type="button"
+                  className={`price-list-layout-btn ${priceListPdfLayout === "corporate" ? "active" : ""}`}
+                  onClick={() => setPriceListPdfLayout("corporate")}
+                >
+                  AriX Kurumsal
+                </button>
+              </div>
+              <div className="price-list-pdf-readonly-actions">
+                {typeof navigator !== "undefined" && Boolean(navigator.share) && (
+                  <button type="button" className="secondary" disabled={priceListPdfBusy} onClick={() => void downloadPriceListPdf(selectedQuoteRecord, "share")}>
+                    <Share2 aria-hidden="true" /> <span>Paylaş</span>
+                  </button>
+                )}
+                <button type="button" className="secondary" disabled={priceListPdfBusy} onClick={() => void downloadPriceListPdf(selectedQuoteRecord, "print")}>
+                  <Printer aria-hidden="true" /> <span>Yazdır</span>
+                </button>
+                <button type="button" className="primary" disabled={priceListPdfBusy} onClick={() => void downloadPriceListPdf(selectedQuoteRecord)}>
+                  <Download aria-hidden="true" /> <span>{priceListPdfBusy ? "Hazırlanıyor…" : "PDF indir"}</span>
+                </button>
+              </div>
             </div>
           ) : <div className="price-list-pdf-controls">
             <div className="price-list-layout-field">
