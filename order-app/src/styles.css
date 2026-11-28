@@ -14432,6 +14432,101 @@ textarea {
   color: #475569 !important;
 }
 
+.price-list-pdf-page.is-corporate-quote .plp-corporate-group-summary {
+  margin: 0 7mm 3mm;
+  padding: 2.5mm 3mm;
+  border: .25mm solid #c7d2fe;
+  border-radius: 3mm;
+  background: linear-gradient(135deg, #eef2ff, #ecfdf5);
+}
+
+.price-list-pdf-page.is-corporate-quote .plp-corporate-group-summary-head b,
+.price-list-pdf-page.is-corporate-quote .plp-corporate-group-summary-head span {
+  color: #3730a3 !important;
+}
+
+.price-list-pdf-page.is-corporate-quote .plp-corporate-group-chip {
+  border-color: #dbeafe;
+  background: rgba(255, 255, 255, .78);
+}
+
+.price-list-pdf-page.is-corporate-quote .plp-corporate-group-chip span,
+.price-list-pdf-page.is-corporate-quote .plp-corporate-group-chip em {
+  color: #475569 !important;
+}
+
+.price-list-pdf-page.is-corporate-quote .plp-corporate-group-chip b {
+  color: #047857;
+}
+
+.price-list-pdf-page.is-corporate-quote .plp-columns {
+  gap: 2.2mm;
+  margin: 0 7mm;
+}
+
+.price-list-pdf-page.is-corporate-quote .plp-col {
+  overflow: hidden;
+  border: .25mm solid #dbe2ea;
+  border-radius: 2.5mm;
+  background: #f8fafc;
+}
+
+.price-list-pdf-page.is-corporate-quote .plp-col-head {
+  padding: 2mm 1.5mm;
+  border: 0;
+  background: #4f46e5;
+  color: #ffffff;
+}
+
+.price-list-pdf-page.is-corporate-quote .plp-group-title {
+  margin: 0;
+  padding: 1.8mm 2mm;
+  border: 0;
+  border-radius: 0;
+  background: #e0e7ff;
+  color: #3730a3;
+  font-size: 6.5px;
+  letter-spacing: .035em;
+}
+
+.price-list-pdf-page.is-corporate-quote .plp-group-title::before {
+  background: #35d3a0;
+}
+
+.price-list-pdf-page.is-corporate-quote .plp-row {
+  min-height: 5.3mm;
+  padding: 1mm 1.5mm;
+  border-bottom-color: #e9eef5;
+  background: #ffffff;
+}
+
+.price-list-pdf-page.is-corporate-quote .plp-row:nth-child(even) {
+  background: #f8fafc;
+}
+
+.price-list-pdf-page.is-corporate-quote .plp-row > b {
+  justify-self: end;
+  min-width: 18mm;
+  padding: 1mm 1.3mm;
+  border-radius: 1.8mm;
+  background: #d1fae5;
+  color: #047857;
+  font-size: 7px;
+  text-align: right;
+}
+
+.price-list-pdf-page.is-corporate-quote .plp-corporate-tail {
+  gap: 3mm;
+  margin: auto 7mm 3mm !important;
+}
+
+.price-list-pdf-page.is-corporate-quote .plp-corporate-terms-box,
+.price-list-pdf-page.is-corporate-quote .plp-corporate-stamp-panel {
+  border: .25mm solid #dbe2ea !important;
+  border-radius: 3mm !important;
+  background: #f8fafc !important;
+}
+
 @media (max-width: 768px) {
   .price-list-pdf-controls {
     display: grid;
@@ -16246,6 +16341,129 @@ textarea {
     border-radius: 11px !important;
     font-size: 11px !important;
     white-space: nowrap;
+  }
+
+  .customers-page-main.is-price-editor {
+    overflow: hidden;
+  }
+
+  .customers-page-main.is-price-editor > .customers-main-header,
+  .customers-page-main.is-price-editor > .customers-alert,
+  .customers-page-main.is-price-editor > .customers-subtabs {
+    flex: 0 0 auto;
+  }
+
+  .customers-page-main.is-price-editor .customers-main-identity p {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-height: 1.35;
+  }
+
+  .customers-subtabs {
+    display: flex;
+    grid-template-columns: none;
+    gap: 6px;
+    width: 100%;
+    overflow-x: auto;
+    padding: 1px 1px 8px;
+    scrollbar-width: none;
+    scroll-snap-type: x proximity;
+  }
+
+  .customers-subtabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .customers-subtabs button {
+    flex: 0 0 auto;
+    min-height: 38px;
+    padding: 7px 10px;
+    scroll-snap-align: start;
+  }
+
+  .customers-prices-workspace {
+    flex: 1 1 auto !important;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    padding-bottom: 0;
+  }
+
+  .customers-mobile-price-hero,
+  .customers-bulk-toolbar,
+  .customers-mobile-category-menu,
+  .customers-mobile-price-dock {
+    flex: 0 0 auto;
+  }
+
+  .customers-category-grid {
+    flex: 1 1 auto;
+    min-height: 0;
+    align-content: start;
+    overflow-x: hidden;
+    overflow-y: auto;
+    padding: 0 2px 12px;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .customers-mobile-price-dock {
+    position: static;
+    left: auto;
+    right: auto;
+    bottom: auto;
+    z-index: auto;
+    margin-top: 7px;
+    border-radius: 14px;
+    box-shadow: 0 6px 18px rgba(15, 23, 42, .12);
+  }
+
+  .customer-product-price-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 132px;
+    align-items: center;
+    min-height: 50px;
+    padding: 7px 10px;
+  }
+
+  .customer-product-meta {
+    min-width: 0;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .customer-product-meta b {
+    flex: 0 0 auto;
+    padding: 2px 5px;
+    border-radius: 6px;
+    background: #eef2ff;
+    font-size: 9.5px;
+  }
+
+  .customer-product-meta small {
+    min-width: 0;
+    max-width: none;
+    overflow: hidden;
+    font-size: 11.5px;
+    font-weight: 650;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .customer-product-input-wrap {
+    width: 132px;
+    justify-self: end;
+  }
+
+  .customer-product-input-wrap input {
+    width: 64px;
+    height: 34px;
+    font-size: 14px;
   }
 
   .theme-dark .customers-mobile-price-hero {

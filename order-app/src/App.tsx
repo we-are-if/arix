@@ -10009,36 +10009,19 @@ function PriceListPdfDocumentPages({
 
                 <div className="approval-heading-row">
                   <div className="approval-title-block">
-                    <small>{isCorporate ? "RESMİ ONAYLI SATIŞ TEKLİFİ" : "SATIŞ BELGESİ"}</small>
+                    <small>SATIŞ BELGESİ</small>
                     <h2>Fiyat Teklifi / Fiyat Listesi</h2>
+                    <span>Müşteriye özel tanımlanmış güncel ürün birim fiyat listesidir.</span>
+                  </div>
+                  <div className="approval-status-badge approved">
+                    <i aria-hidden="true"><Check /></i>
                     <span>
-                      {isCorporate
-                        ? "AriX sisteminde zaman damgası ile kayıt altına alınmış resmi müşteri birim fiyat teklifidir."
-                        : "Müşteriye özel tanımlanmış güncel ürün birim fiyat listesidir."}
+                      <b>PVC FOLYO · {priceListPdfCurrency}/m²</b>
+                      <small>
+                        {priceListPdfSource === "ANTREPO_TRANSIT" ? "Antrepo / Transit fiyat listesi" : "Depo teslim fiyat listesi"}
+                      </small>
                     </span>
                   </div>
-                  {isCorporate ? (
-                    <div className="plp-timestamp-verification-box">
-                      <div className="plp-ts-top">
-                        <span className="plp-ts-dot" />
-                        <b>ARIX ZAMAN DAMGALI BELGE</b>
-                      </div>
-                      <div className="plp-ts-grid">
-                        <span><small>ZAMAN DAMGASI</small><b>{formattedTimestamp}</b></span>
-                        <span><small>DOĞRULAMA KODU</small><b>{verificationHash}</b></span>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="approval-status-badge approved">
-                      <i aria-hidden="true"><Check /></i>
-                      <span>
-                        <b>PVC FOLYO · {priceListPdfCurrency}/m²</b>
-                        <small>
-                          {priceListPdfSource === "ANTREPO_TRANSIT" ? "Antrepo / Transit fiyat listesi" : "Depo teslim fiyat listesi"}
-                        </small>
-                      </span>
-                    </div>
-                  )}
                 </div>
 
                 <div className="approval-summary-strip">
@@ -10098,22 +10081,6 @@ function PriceListPdfDocumentPages({
                   </div>
                 </div>
 
-                {isCorporate && categorySummaryItems.length > 0 && (
-                  <div className="plp-corporate-group-summary">
-                    <div className="plp-corporate-group-summary-head">
-                      <b>ÜRÜN GRUBU BİRİM FİYAT ÖZETİ ({priceListPdfCurrency}/m²)</b>
-                      <span>Toplam {categorySummaryItems.length} grup · {totalPricedCount} aktif ürün</span>
-                    </div>
-                    <div className="plp-corporate-group-chips">
-                      {categorySummaryItems.map((item) => (
-                        <div className="plp-corporate-group-chip" key={item.title}>
-                          <span>{item.title} <em>({item.count})</em></span>
-                          <b>{item.priceText}</b>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
               </header>
             ) : (
               <header className="approval-running-header plp-running-header">
@@ -10128,11 +10095,27 @@ function PriceListPdfDocumentPages({
                 </div>
                 <div className="approval-running-meta">
                   <span>{quoteNumber}</span>
-                  {isCorporate && <span>· {verificationHash}</span>}
                   <span>· {formattedDate}</span>
                   <span className="approval-running-page-badge">Sayfa {pageIdx + 1} / {totalPages}</span>
                 </div>
               </header>
+            )}
+
+            {isFirstPage && isCorporate && categorySummaryItems.length > 0 && (
+              <div className="plp-corporate-group-summary">
+                <div className="plp-corporate-group-summary-head">
+                  <b>ÜRÜN GRUBU BİRİM FİYAT ÖZETİ ({priceListPdfCurrency}/m²)</b>
+                  <span>Toplam {categorySummaryItems.length} grup · {totalPricedCount} aktif ürün</span>
+                </div>
+                <div className="plp-corporate-group-chips">
+                  {categorySummaryItems.map((item) => (
+                    <div className="plp-corporate-group-chip" key={item.title}>
+                      <span>{item.title} <em>({item.count})</em></span>
+                      <b>{item.priceText}</b>
+                    </div>
+                  ))}
+                </div>
+              </div>
             )}
 
             <div className="plp-columns">
@@ -10142,7 +10125,7 @@ function PriceListPdfDocumentPages({
                     <span>#</span>
                     <span>KOD</span>
                     <span>ÜRÜN ADI</span>
-                    <span>m² FİYATI</span>
+                    <span>{isCorporate ? "TEKLİF FİYATI" : "m² FİYATI"}</span>
                   </div>
                   {colGroups.map((group) => (
                     <div className="plp-group" key={group.title}>
@@ -10636,6 +10619,15 @@ function CustomersManagementPage({
     setCustomerAddressLine1Draft(selectedCustomer.addressLine1 ?? selectedCustomer.address ?? "");
     setCustomerAddressLine2Draft(selectedCustomer.addressLine2 ?? "");
   }, [selectedCustomer?.id]);
+
+  useEffect(() => {
+    if (!selectedCustomer) return;
+    const categoryTitles = new Set(products.map((product) => {
+      const code = (product.code || product.sku || String(product.id)).toLocaleUpperCase("tr");
+      return categorizeCustomerProduct(code, product.name).title;
+    }));
+    setCollapsedCategories(Object.fromEntries([...categoryTitles].map((title) => [title, true])));
+  }, [selectedCustomer?.id, products]);
 
   const activeDraft = selectedCustomer?.customerType === "foreign" && customerPriceTargetList === "ANTREPO_TRANSIT"
     ? customerAntrepoPriceDraft
@@ -11302,7 +11294,7 @@ function CustomersManagementPage({
         </div>
       </aside>
 
-      <div className="customers-page-main">
+      <div className={`customers-page-main ${detailSubTab === "prices" ? "is-price-editor" : ""}`}>
         {selectedCustomer ? (
           <>
             <header className={`customers-main-header ${detailSubTab === "prices" ? "is-price-tab" : ""}`}>
@@ -11525,7 +11517,10 @@ function CustomersManagementPage({
                         type="button"
                         key={group.title}
                         className={activePriceCategory === group.title ? "active" : ""}
-                        onClick={() => setActivePriceCategory(group.title)}
+                        onClick={() => {
+                          setActivePriceCategory(group.title);
+                          setCollapsedCategories((current) => ({ ...current, [group.title]: false }));
+                        }}
                       >
                         {group.title} <span>{group.items.length}</span>
                       </button>
@@ -11559,7 +11554,7 @@ function CustomersManagementPage({
                               <small>{pricedInGroup} / {group.items.length} ürün fiyatlı</small>
                             </div>
                           </button>
-                          <div className="customer-category-bulk-box">
+                          {!isCollapsed && <div className="customer-category-bulk-box">
                             <input
                               type="text"
                               inputMode="decimal"
@@ -11581,7 +11576,7 @@ function CustomersManagementPage({
                             >
                               Gruba uygula
                             </button>
-                          </div>
+                          </div>}
                         </header>
                         {!isCollapsed && (
                           <div className="customer-category-products">
