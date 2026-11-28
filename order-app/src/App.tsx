@@ -10513,6 +10513,7 @@ function CustomersManagementPage({
   const [showOnlyPricedProducts, setShowOnlyPricedProducts] = useState(false);
   const [mobilePriceToolsOpen, setMobilePriceToolsOpen] = useState(false);
   const [mobileProductSearchOpen, setMobileProductSearchOpen] = useState(false);
+  const [mobileCategoryFilterOpen, setMobileCategoryFilterOpen] = useState(false);
   const [collapsedCategories, setCollapsedCategories] = useState<Record<string, boolean>>({});
   const [groupPriceInputs, setGroupPriceInputs] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
@@ -11541,27 +11542,52 @@ function CustomersManagementPage({
                 </div>
 
                 <div className="customers-mobile-category-menu">
-                  <div className="customers-mobile-category-rail" role="tablist" aria-label="Ürün grupları">
+                  <div className="customers-mobile-category-filter">
                     <button
                       type="button"
-                      className={activePriceCategory === "all" ? "active" : ""}
-                      onClick={() => setActivePriceCategory("all")}
+                      className={`customers-mobile-category-filter-trigger ${mobileCategoryFilterOpen ? "active" : ""}`}
+                      onClick={() => setMobileCategoryFilterOpen((current) => !current)}
+                      aria-expanded={mobileCategoryFilterOpen}
                     >
-                      Tümü <span>{groupedProductCategories.reduce((sum, group) => sum + group.items.length, 0)}</span>
+                      <Settings2 size={16} aria-hidden="true" />
+                      <b>{activePriceCategory === "all" ? "Tüm ürünler" : activePriceCategory}</b>
+                      <span>
+                        {activePriceCategory === "all"
+                          ? groupedProductCategories.reduce((sum, group) => sum + group.items.length, 0)
+                          : groupedProductCategories.find((group) => group.title === activePriceCategory)?.items.length ?? 0}
+                      </span>
+                      <ChevronDown size={15} aria-hidden="true" />
                     </button>
-                    {groupedProductCategories.map((group) => (
-                      <button
-                        type="button"
-                        key={group.title}
-                        className={activePriceCategory === group.title ? "active" : ""}
-                        onClick={() => {
-                          setActivePriceCategory(group.title);
-                          setCollapsedCategories((current) => ({ ...current, [group.title]: false }));
-                        }}
-                      >
-                        {group.title} <span>{group.items.length}</span>
-                      </button>
-                    ))}
+                    {mobileCategoryFilterOpen && (
+                      <div className="customers-mobile-category-filter-popover" role="menu" aria-label="Ürün grubu seç">
+                        <button
+                          type="button"
+                          className={activePriceCategory === "all" ? "active" : ""}
+                          onClick={() => {
+                            setActivePriceCategory("all");
+                            setMobileCategoryFilterOpen(false);
+                          }}
+                        >
+                          <span>Tüm ürünler</span>
+                          <b>{groupedProductCategories.reduce((sum, group) => sum + group.items.length, 0)}</b>
+                        </button>
+                        {groupedProductCategories.map((group) => (
+                          <button
+                            type="button"
+                            key={group.title}
+                            className={activePriceCategory === group.title ? "active" : ""}
+                            onClick={() => {
+                              setActivePriceCategory(group.title);
+                              setCollapsedCategories((current) => ({ ...current, [group.title]: false }));
+                              setMobileCategoryFilterOpen(false);
+                            }}
+                          >
+                            <span>{group.title}</span>
+                            <b>{group.items.length}</b>
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                   <button
                     type="button"
