@@ -336,6 +336,8 @@ const SMTP_SECURE = process.env.ARIX_SMTP_SECURE === "1";
 const SMTP_USER = String(process.env.ARIX_SMTP_USER ?? "").trim();
 const SMTP_PASS = String(process.env.ARIX_SMTP_PASS ?? "");
 const SMTP_FROM = String(process.env.ARIX_SMTP_FROM ?? SMTP_USER).trim();
+const SMTP_NOREPLY_FROM = SMTP_FROM.includes("<") ? SMTP_FROM : `AriX Sipariş Sistemi <${SMTP_FROM || "noreply@arix.az"}>`;
+const SMTP_INFO_FROM = `AriX Belge Yönetimi <${String(process.env.ARIX_SMTP_INFO_FROM || "info@arix.az").trim()}>`;
 const googleAuthClient = GOOGLE_CLIENT_ID ? new OAuth2Client(GOOGLE_CLIENT_ID) : null;
 const mailTransport = SMTP_HOST && SMTP_USER && SMTP_PASS && SMTP_FROM
   ? nodemailer.createTransport({ host: SMTP_HOST, port: SMTP_PORT, secure: SMTP_SECURE, auth: { user: SMTP_USER, pass: SMTP_PASS } })
@@ -742,6 +744,65 @@ function findOrderCustomerByName(customers, value) {
   return prefixMatches.length === 1 ? prefixMatches[0] : undefined;
 }
 
+function normalizeUsername(value) {
+  return String(value ?? "")
+    .trim()
+    .replace(/^@+/, "")
+    .replace(/ğ/gi, "g")
+    .replace(/ü/gi, "u")
+    .replace(/ş/gi, "s")
+    .replace(/[ıİ]/g, "i")
+    .replace(/ö/gi, "o")
+    .replace(/ç/gi, "c")
+    .replace(/ə/gi, "e")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/\s+/g, ".")
+    .replace(/[^a-z0-9._-]/g, "")
+    .replace(/[._-]{2,}/g, ".")
+    .replace(/^[._-]+|[._-]+$/g, "")
+    .slice(0, 32);
+}
+
+function allocateUniqueUsername(user, usedUsernames) {
+  const existing = normalizeUsername(user?.username);
+  if (existing && existing.length >= 2 && !usedUsernames.has(existing)) {
+    usedUsernames.add(existing);
+    return existing;
+  }
+  const nameParts = String(user?.name ?? "")
+    .trim()
+    .split(/\s+/)
+    .map((part) => normalizeUsername(part))
+    .filter(Boolean);
+  const firstPart = nameParts[0] || "";
+  const fullJoined = nameParts.join(".");
+  const emailPart = normalizeUsername(String(user?.email ?? "").split("@")[0] || "");
+  const idPart = normalizeUsername(user?.id);
+  const candidates = [
+    firstPart,
+    fullJoined,
+    nameParts.join(""),
+    emailPart,
+    idPart,
+  ].filter((c) => c.length >= 2);
+  for (const candidate of candidates) {
+    if (!usedUsernames.has(candidate)) {
+      usedUsernames.add(candidate);
+      return candidate;
+    }
+  }
+  const base = candidates[0] || "user";
+  let suffix = 2;
+  while (usedUsernames.has(`${base}${suffix}`)) {
+    suffix += 1;
+  }
+  const allocated = `${base}${suffix}`;
+  usedUsernames.add(allocated);
+  return allocated;
+}
+
 function normalizeDb(db) {
   db.companySettings = {
     ...defaultCompanySettings,
@@ -857,6 +918,10 @@ function normalizeDb(db) {
   db.authUsers = Array.isArray(db.authUsers) && db.authUsers.length
     ? db.authUsers.map((user) => ({ ...user, active: user.inviteCodeHash ? user.active === true : user.active !== false, companyId: user.companyId || "ersa-folyo", googleSubject: user.googleSubject || null }))
     : structuredClone(defaultAuthUsers);
+  const usedUsernames = new Set();
+  for (const user of db.authUsers) {
+    user.username = allocateUniqueUsername(user, usedUsernames);
+  }
   db.passwordResetTokens = Array.isArray(db.passwordResetTokens) ? db.passwordResetTokens.slice(-200) : [];
   for (const order of db.orderBoard) {
     const creatorName = normalizeSalesRepresentativeName(order.createdBy || "");
@@ -2847,6 +2912,221 @@ async function findPdfBrowserExecutable() {
   throw new Error(`PDF tarayıcısı bulunamadı. ARIX_PDF_BROWSER_PATH ayarını yapın. Denenen yollar: ${candidates.join(", ")}`);
 }
 
+function escapeEmailHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch] || ch));
+}
+
+function formatFooterNoteHtml(note) {
+  return escapeEmailHtml(note).replace(
+    /info@arix\.az/g,
+    `<a href="mailto:info@arix.az" style="color:#4f46e5 !important;background:none !important;text-decoration:none !important;font-weight:700;">info@arix.az</a>`,
+  );
+}
+
+function renderAriXEmailHtml({
+  badge = "ARIX SİPARİŞ SİSTEMİ",
+  title = "",
+  greeting = "",
+  bodyHtml = "",
+  codeBox = "",
+  ctaLabel = "",
+  ctaUrl = "",
+  footerNote = "Bu e-posta otomatik olarak gönderilmiştir. Destek için info@arix.az ile iletişime geçebilirsiniz.",
+}) {
+  const year = new Date().getFullYear();
+  const logoUrl = `${ORDER_PUBLIC_URL}/arix-icon-192.png`;
+  return `<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeEmailHtml(title)}</title>
+</head>
+<body style="margin:0;padding:24px 12px;background-color:#eef2f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#172033;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:580px;margin:0 auto;background-color:#ffffff;border-radius:14px;overflow:hidden;border:1px solid #dce6ef;box-shadow:0 12px 30px rgba(24,32,51,0.08);">
+    <tr>
+      <td style="background-color:#fbfdff;padding:18px 20px;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+          <tr>
+            <td style="vertical-align:middle;">
+              <table role="presentation" cellspacing="0" cellpadding="0" border="0">
+                <tr>
+                  <td style="padding-right:10px;vertical-align:middle;">
+                    <img src="${logoUrl}" alt="AriX" width="40" height="40" style="display:block;width:40px;height:40px;border-radius:8px;" />
+                  </td>
+                  <td style="vertical-align:middle;">
+                    <div style="font-size:15px;font-weight:800;color:#172033;line-height:1.2;white-space:nowrap;">AriX Sipariş sistemi</div>
+                    <div style="font-size:11.5px;font-weight:700;color:#3979d6;line-height:1.3;white-space:nowrap;">www.arix.az</div>
+                  </td>
+                </tr>
+              </table>
+            </td>
+            <td align="right" style="vertical-align:middle;">
+              <span style="display:inline-block;padding:4px 10px;border-radius:999px;background-color:#eef2ff;color:#4338ca;font-size:10.5px;font-weight:800;letter-spacing:0.3px;">${escapeEmailHtml(badge)}</span>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+    <tr>
+      <td style="height:3px;background:linear-gradient(90deg,#39d5a0 0%,#39d5a0 22%,#5145e5 22%,#5145e5 100%);font-size:0;line-height:0;">&nbsp;</td>
+    </tr>
+    <tr>
+      <td style="padding:24px 20px 20px;">
+        ${title ? `<h1 style="margin:0 0 14px;font-size:20px;font-weight:800;color:#10213f;line-height:1.25;">${escapeEmailHtml(title)}</h1>` : ""}
+        ${greeting ? `<p style="margin:0 0 12px;font-size:15px;font-weight:700;color:#172033;">${escapeEmailHtml(greeting)}</p>` : ""}
+        <div style="font-size:14px;line-height:1.6;color:#334155;">
+          ${bodyHtml}
+        </div>
+        ${codeBox ? `
+        <div style="margin:20px 0;padding:16px;border-radius:12px;background-color:#eef2ff;border:1.5px dashed #6366f1;text-align:center;">
+          <div style="font-size:11px;font-weight:800;color:#4f46e5;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:6px;">DOĞRULAMA KODUNUZ</div>
+          <div style="font-size:30px;font-weight:900;color:#1e1b4b;letter-spacing:8px;font-family:'Courier New',Courier,monospace;">${escapeEmailHtml(codeBox)}</div>
+        </div>` : ""}
+        ${ctaLabel && ctaUrl ? `
+        <div style="margin:22px 0 8px;text-align:center;">
+          <a href="${escapeEmailHtml(ctaUrl)}" style="display:inline-block;padding:12px 26px;border-radius:10px;background-color:#4f46e5;color:#ffffff;font-size:14px;font-weight:800;text-decoration:none;box-shadow:0 4px 12px rgba(79,70,229,0.25);">${escapeEmailHtml(ctaLabel)}</a>
+        </div>` : ""}
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:14px 20px 16px;background-color:#f8fafc;border-top:1px solid #e2e8f0;">
+        ${footerNote ? `<p style="margin:0 0 10px;padding-bottom:10px;border-bottom:1px solid #e2e8f0;font-size:11.5px;color:#64748b;line-height:1.45;text-align:center;">${formatFooterNoteHtml(footerNote)}</p>` : ""}
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+          <tr>
+            <td style="font-size:11px;color:#475569;font-weight:700;white-space:nowrap;vertical-align:middle;">
+              <img src="${logoUrl}" alt="" width="15" height="15" style="display:inline-block;vertical-align:middle;width:15px;height:15px;border-radius:3px;margin-right:4px;" />
+              <span style="vertical-align:middle;">Powered by <b style="color:#172033;">AriX</b> Sipariş sistemi</span>
+            </td>
+            <td align="right" style="font-size:11px;color:#64748b;white-space:nowrap;vertical-align:middle;">
+              Güvenli belge yönetimi &nbsp;|&nbsp; ${year}
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+}
+
+async function sendOrderUserCreatedEmail({ user, temporaryPassword, actorName = "Yönetici" }) {
+  if (!mailTransport) return false;
+  const email = String(user?.email || "").trim().toLocaleLowerCase("en-US");
+  if (!email || !email.includes("@")) return false;
+  const roleLabels = {
+    "Əməkdaş": "Çalışan",
+    "Rəhbər": "Yönetici",
+    "Satış rəhbəri": "Satış Yöneticisi",
+    "Satış": "Satış Temsilcisi",
+    "Anbar əməliyyatları": "Depo Görevlisi",
+    "Təhvilat": "Teslimat Görevlisi",
+    "Maliyyə": "Finans",
+    "Sahib": "Şirket Sahibi",
+  };
+  const roleLabel = roleLabels[user.role] || user.role || "Çalışan";
+  const html = renderAriXEmailHtml({
+    badge: "HESAP BİLGİLENDİRME",
+    title: "AriX Sipariş Sistemi Hesabınız Oluşturuldu",
+    greeting: `Merhaba ${user.name || user.username},`,
+    bodyHtml: `
+      <p style="margin:0 0 14px;">Şirket yöneticiniz (<b>${escapeEmailHtml(actorName)}</b>) tarafından <b>AriX Sipariş Sistemi</b> üzerinde hesabınız tanımlandı. Aşağıdaki giriş bilgileriyle sisteme giriş yapabilirsiniz:</p>
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px 14px;margin:14px 0;">
+        <tr><td style="padding:5px 0;color:#64748b;font-size:13px;width:140px;"><b>Giriş Adresi:</b></td><td style="padding:5px 0;color:#172033;font-size:13px;font-weight:700;"><a href="${ORDER_PUBLIC_URL}" style="color:#4f46e5;text-decoration:none;">${ORDER_PUBLIC_URL}</a></td></tr>
+        <tr><td style="padding:5px 0;color:#64748b;font-size:13px;"><b>Kullanıcı Adı:</b></td><td style="padding:5px 0;color:#172033;font-size:13px;font-weight:800;">@${escapeEmailHtml(user.username || "")} <span style="color:#64748b;font-weight:500;">(veya e-posta adresiniz)</span></td></tr>
+        <tr><td style="padding:5px 0;color:#64748b;font-size:13px;"><b>Geçici Şifreniz:</b></td><td style="padding:5px 0;color:#312e81;font-size:14px;font-weight:900;font-family:monospace;">${escapeEmailHtml(temporaryPassword)}</td></tr>
+        <tr><td style="padding:5px 0;color:#64748b;font-size:13px;"><b>Rolünüz:</b></td><td style="padding:5px 0;color:#172033;font-size:13px;font-weight:700;">${escapeEmailHtml(roleLabel)}</td></tr>
+      </table>
+      <p style="margin:12px 0 0;font-size:13px;color:#475569;"><b>Önemli Not:</b> Güvenliğiniz için ilk girişinizde açılacak kayıt ekranından ad-soyadınızı kontrol edip kendinize özel yeni bir şifre belirlemeniz istenecektir.</p>
+    `,
+    ctaLabel: "AriX Sipariş Sistemine Giriş Yap",
+    ctaUrl: ORDER_PUBLIC_URL,
+  });
+  await mailTransport.sendMail({
+    from: SMTP_NOREPLY_FROM,
+    replyTo: "info@arix.az",
+    to: email,
+    subject: "AriX Sipariş Sistemi - Hesabınız Oluşturuldu",
+    text: `Merhaba ${user.name || user.username},\n\nŞirket yöneticiniz (${actorName}) tarafından AriX Sipariş Sistemi üzerinde hesabınız tanımlandı. Aşağıdaki giriş bilgileriyle sisteme giriş yapabilirsiniz:\n\nGiriş Adresi: ${ORDER_PUBLIC_URL}\nKullanıcı Adı: @${user.username}\nGeçici Şifreniz: ${temporaryPassword}\nRolünüz: ${roleLabel}\n\nÖnemli Not: Güvenliğiniz için ilk girişinizde açılacak kayıt ekranından ad-soyadınızı kontrol edip kendinize özel yeni bir şifre belirlemeniz istenecektir.\n\nDestek için info@arix.az ile iletişime geçebilirsiniz.\nPowered by AriX Sipariş sistemi - www.arix.az`,
+    html,
+    headers: { "X-Entity-Ref-ID": randomUUID() },
+  });
+  return true;
+}
+
+async function sendOrderEmailVerificationCodeEmail({ user, email, code }) {
+  if (!mailTransport) return false;
+  const html = renderAriXEmailHtml({
+    badge: "E-POSTA DOĞRULAMA",
+    title: "E-posta Doğrulama Kodunuz",
+    greeting: `Merhaba ${user?.name || user?.username || ""},`,
+    bodyHtml: `
+      <p style="margin:0 0 10px;"><b>AriX Sipariş Sistemi</b> hesabınızdaki e-posta adresinizi (<b>${escapeEmailHtml(email)}</b>) doğrulamak için aşağıdaki <b>6 haneli doğrulama kodunu</b> ekrandaki ilgili alana girin:</p>
+      <p style="margin:10px 0 0;font-size:12.5px;color:#64748b;">Bu kod <b>15 dakika</b> süreyle geçerlidir. Eğer bu işlemi siz başlatmadıysanız bu e-postayı dikkate almayınız.</p>
+    `,
+    codeBox: code,
+  });
+  await mailTransport.sendMail({
+    from: SMTP_NOREPLY_FROM,
+    replyTo: "info@arix.az",
+    to: email,
+    subject: `AriX E-posta Doğrulama Kodunuz: ${code}`,
+    text: `Merhaba ${user?.name || user?.username || ""},\n\nAriX Sipariş Sistemi hesabınızdaki e-posta adresinizi (${email}) doğrulamak için 6 haneli doğrulama kodunuz:\n\n${code}\n\nBu kod 15 dakika süreyle geçerlidir. Eğer bu işlemi siz başlatmadıysanız bu e-postayı dikkate almayınız.\n\nPowered by AriX Sipariş sistemi - www.arix.az`,
+    html,
+    headers: { "X-Entity-Ref-ID": randomUUID() },
+  });
+  return true;
+}
+
+async function sendOrderOnboardingCompletedEmail({ user }) {
+  if (!mailTransport) return false;
+  const email = String(user?.email || "").trim().toLocaleLowerCase("en-US");
+  if (!email || !email.includes("@")) return false;
+  const html = renderAriXEmailHtml({
+    badge: "MOBİL KURULUM REHBERİ",
+    title: "Hesabınız Aktif — AriX'i Telefonunuza Kurun",
+    greeting: `Tebrikler ${user.name || user.username}, hesabınız başarıyla tamamlandı!`,
+    bodyHtml: `
+      <p style="margin:0 0 14px;">Artık <b>@${escapeEmailHtml(user.username || "")}</b> kullanıcı adınız (veya e-posta adresiniz) ve belirlediğiniz şifrenizle <b>AriX Sipariş Sistemi</b>'ne giriş yapabilirsiniz.</p>
+      <div style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:16px;margin:16px 0;">
+        <div style="font-size:15px;font-weight:800;color:#10213f;margin-bottom:10px;">AriX'i Telefonunuza Uygulama Olarak Nasıl İndirirsiniz?</div>
+        <p style="margin:0 0 12px;font-size:13px;color:#475569;">Siparişleri anlık takip etmek ve bildirim almak için AriX'i uygulama mağazasına gerek kalmadan telefonunuzun ana ekranına kurabilirsiniz:</p>
+        <div style="margin-bottom:12px;padding:11px 13px;background-color:#ffffff;border-radius:9px;border:1px solid #e2e8f0;">
+          <div style="font-weight:800;color:#172033;font-size:13.5px;margin-bottom:4px;">iPhone (iOS — Safari ile):</div>
+          <ol style="margin:0;padding-left:18px;font-size:12.8px;color:#334155;line-height:1.55;">
+            <li>Telefonunuzdan <b>Safari</b> tarayıcısıyla <a href="${ORDER_PUBLIC_URL}" style="color:#4f46e5;font-weight:700;text-decoration:none;">${ORDER_PUBLIC_URL}</a> adresini açın.</li>
+            <li>Ekranın altındaki <b>Paylaş</b> (yukarı ok içeren kare) simgesine dokunun.</li>
+            <li>Listeyi aşağı kaydırıp <b>"Ana Ekrana Ekle"</b> seçeneğine dokunun ve sağ üstten <b>Ekle</b> deyin.</li>
+          </ol>
+        </div>
+        <div style="margin-bottom:12px;padding:11px 13px;background-color:#ffffff;border-radius:9px;border:1px solid #e2e8f0;">
+          <div style="font-weight:800;color:#172033;font-size:13.5px;margin-bottom:4px;">Android (Chrome ile):</div>
+          <ol style="margin:0;padding-left:18px;font-size:12.8px;color:#334155;line-height:1.55;">
+            <li>Telefonunuzdan <b>Chrome</b> tarayıcısıyla <a href="${ORDER_PUBLIC_URL}" style="color:#4f46e5;font-weight:700;text-decoration:none;">${ORDER_PUBLIC_URL}</a> adresini açın.</li>
+            <li>Sağ üst köşedeki <b>üç nokta (⋮)</b> menüsüne dokunun.</li>
+            <li><b>"Uygulamayı Yükle"</b> veya <b>"Ana Ekrana Ekle"</b> seçeneğine dokunup onaylayın.</li>
+          </ol>
+        </div>
+        <div style="padding:10px 12px;background-color:#eef2ff;border-radius:8px;font-size:12.5px;color:#312e81;">
+          <b>Bildirimleri Açmayı Unutmayın:</b> Uygulamayı ana ekranınızdan açıp giriş yaptıktan sonra sağ üstteki <b>Zil</b> simgesine dokunarak <b>"Bu cihazda bildirimleri aç"</b> butonuna basın.
+        </div>
+      </div>
+    `,
+    ctaLabel: "AriX Sipariş Sistemini Aç",
+    ctaUrl: ORDER_PUBLIC_URL,
+  });
+  await mailTransport.sendMail({
+    from: SMTP_NOREPLY_FROM,
+    replyTo: "info@arix.az",
+    to: email,
+    subject: "AriX Hesabınız Aktif - Telefonunuza Uygulama Olarak Kurulum Rehberi",
+    text: `Tebrikler ${user.name || user.username}, hesabınız başarıyla tamamlandı!\n\nArtık @${user.username} kullanıcı adınız ve şifrenizle ${ORDER_PUBLIC_URL} adresinden giriş yapabilirsiniz.\n\niPhone Kurulumu: Safari ile ${ORDER_PUBLIC_URL} adresini açın -> Paylaş -> Ana Ekrana Ekle.\nAndroid Kurulumu: Chrome ile ${ORDER_PUBLIC_URL} adresini açın -> Sağ üst üç nokta -> Uygulamayı Yükle / Ana Ekrana Ekle.\n\nKurulumdan sonra sağ üstteki Zil simgesinden bildirimleri açmayı unutmayın.\n\nPowered by AriX Sipariş sistemi - www.arix.az`,
+    html,
+    headers: { "X-Entity-Ref-ID": randomUUID() },
+  });
+  return true;
+}
+
 async function handleDocumentEmail(req, res) {
   if (req.method !== "POST") return notFound(res);
   if (!mailTransport) {
@@ -2866,12 +3146,24 @@ async function handleDocumentEmail(req, res) {
   const attachment = Buffer.from(pdfBase64, "base64");
   if (attachment.length === 0 || attachment.length > 10_000_000) return send(res, 413, { error: "PDF əlavəsi 10 MB-dan kiçik olmalıdır." });
   if (attachment.subarray(0, 5).toString("ascii") !== "%PDF-") return send(res, 400, { error: "Əlavə PDF formatında deyil." });
+  const html = renderAriXEmailHtml({
+    badge: "RESMİ BELGE PAYLAŞIMI",
+    title: subject,
+    greeting: "Sayın İlgili,",
+    bodyHtml: `
+      <p style="margin:0 0 12px;">Tarafınıza iletilen resmi belge (<b>${escapeEmailHtml(filename)}</b>) bu e-postanın ekinde PDF formatında yer almaktadır.</p>
+      <p style="margin:0;font-size:13px;color:#475569;">Sorularınız veya görüşleriniz için bu e-postayı doğrudan yanıtlayabilirsiniz.</p>
+    `,
+    footerNote: "Bu belge AriX Sipariş Sistemi üzerinden resmi olarak oluşturulmuş ve paylaşılmıştır. Yanıtlarınız info@arix.az adresine iletilir.",
+  });
   try {
     await mailTransport.sendMail({
-      from: SMTP_FROM,
+      from: SMTP_INFO_FROM,
+      replyTo: "info@arix.az",
       to,
       subject,
-      text: "Sənəd AriX Panel üzərindən göndərildi.",
+      text: `Sayın İlgili,\n\nTarafınıza iletilen resmi belge (${filename}) bu e-postanın ekinde PDF formatında yer almaktadır.\n\nPowered by AriX Sipariş sistemi · www.arix.az`,
+      html,
       attachments: [{ filename, content: attachment, contentType: "application/pdf" }],
     });
   } catch (error) {
@@ -2930,6 +3222,7 @@ const PERMISSION_CATALOG = [
   { key: "accounting.manage", group: "accounting", action: "manage" },
   { key: "reports.view", group: "reports", action: "view" },
   { key: "chat.view", group: "chat", action: "view" },
+  { key: "notifications.broadcast", group: "notifications", action: "broadcast" },
   { key: "trash.manage", group: "trash", action: "manage" },
 ];
 const ALL_PERMISSIONS = PERMISSION_CATALOG.map((item) => item.key);
@@ -2987,15 +3280,24 @@ function canManageAssignedExportForm(user, order, form = order?.approvalForm) {
 
 function publicAuthUser(user) {
   if (!user) return null;
+  const hasEmail = Boolean(user.email && String(user.email).includes("@"));
+  const hasPassword = Boolean(user.passwordHash);
+  const isVerified = Boolean(user.emailVerified);
   return {
     id: user.id,
     name: user.name,
+    username: user.username || "",
     role: user.role,
-    email: user.email,
+    email: user.email || "",
+    phone: user.phone || "",
     picture: user.picture || "",
     companyId: user.companyId,
     permissions: effectivePermissions(user),
+    passwordEnabled: hasPassword,
     passwordChangeRequired: Boolean(user.passwordChangeRequired),
+    onboardingRequired: Boolean(user.passwordChangeRequired || !hasPassword || !hasEmail || !isVerified || user.onboardingRequired),
+    emailVerified: isVerified,
+    smtpConfigured: Boolean(mailTransport),
     notificationPreferences: user.notificationPreferences ?? { inApp: true, push: true, events: {} },
     notificationPermissions: user.notificationPermissions ?? { events: {} },
   };
@@ -3003,18 +3305,24 @@ function publicAuthUser(user) {
 
 function publicEmployee(user, pushSubscriptions = []) {
   const userSubscriptions = pushSubscriptions.filter((item) => String(item.userId) === String(user.id));
+  const hasEmail = Boolean(user.email && String(user.email).includes("@"));
+  const hasPassword = Boolean(user.passwordHash);
+  const isVerified = Boolean(user.emailVerified);
   return {
     id: user.id,
     name: user.name,
+    username: user.username || "",
     role: user.role,
-    email: user.email,
+    email: user.email || "",
     phone: user.phone || "",
     active: user.active !== false,
     invitePending: Boolean(user.inviteCodeHash) && !user.googleSubject,
     googleLinked: Boolean(user.googleSubject),
     lastLoginAt: user.lastLoginAt || null,
-    passwordEnabled: Boolean(user.passwordHash),
+    passwordEnabled: hasPassword,
     passwordChangeRequired: Boolean(user.passwordChangeRequired),
+    onboardingRequired: Boolean(user.passwordChangeRequired || !hasPassword || !hasEmail || !isVerified || user.onboardingRequired),
+    emailVerified: isVerified,
     permissions: effectivePermissions(user),
     notificationPreferences: user.notificationPreferences ?? { inApp: true, push: true, events: {} },
     notificationPermissions: user.notificationPermissions ?? { events: {} },
@@ -3213,18 +3521,23 @@ function backfillTodayDeliveredNotifications(db, date = orderDayKey()) {
   return created;
 }
 
-async function broadcastNotification(db, { title, message, type, actor }) {
+async function broadcastNotification(db, { title, message, type, actor, recipientUserIds = [] }) {
   if (notificationsPaused(db)) return { recipients: 0, pushed: 0, paused: true };
   db.orderNotifications ??= [];
   db.pushSubscriptions ??= [];
-  const recipients = db.authUsers.filter((user) => user.active !== false && user.companyId === actor.companyId);
+  const targetIdSet = new Set((Array.isArray(recipientUserIds) ? recipientUserIds : []).map((value) => String(value || "").trim()).filter(Boolean));
+  const recipients = db.authUsers.filter((user) => (
+    user.active !== false
+    && user.companyId === actor.companyId
+    && (!targetIdSet.size || targetIdSet.has(String(user.id)))
+  ));
   let pushed = 0;
   const invalidEndpoints = new Set();
   for (const recipient of recipients) {
-    if (notificationAllowed(recipient, type, "inApp")) {
+    if (targetIdSet.size || notificationAllowed(recipient, type, "inApp")) {
       db.orderNotifications.push({ id: randomUUID(), orderId: "", formNumber: "", recipientUserId: recipient.id, recipientName: recipient.name, type, title, message, createdAt: new Date().toISOString(), createdBy: actor.name || "AriX" });
     }
-    if (!VAPID_PUBLIC_KEY || !notificationAllowed(recipient, type, "push")) continue;
+    if (!VAPID_PUBLIC_KEY || (!targetIdSet.size && !notificationAllowed(recipient, type, "push"))) continue;
     const payload = JSON.stringify({ title, body: message, type, url: "/" });
     for (const item of db.pushSubscriptions.filter((entry) => entry.userId === recipient.id)) {
       try {
@@ -3339,46 +3652,87 @@ async function confirmDailyPasswordReset(token, password, companyId = "") {
   return true;
 }
 
+function createSixDigitCode() {
+  return String(100000 + (randomBytes(4).readUInt32BE(0) % 900000));
+}
+
 function pruneOrderPasswordResetTokens(db, now = Date.now()) {
   db.passwordResetTokens = (Array.isArray(db.passwordResetTokens) ? db.passwordResetTokens : [])
-    .filter((item) => item?.tokenHash && Number.isFinite(new Date(item.expiresAt).getTime()) && new Date(item.expiresAt).getTime() > now)
+    .filter((item) => (item?.tokenHash || item?.codeHash) && Number.isFinite(new Date(item.expiresAt).getTime()) && new Date(item.expiresAt).getTime() > now)
+    .slice(-200);
+}
+
+function pruneEmailVerificationCodes(db, now = Date.now()) {
+  db.emailVerificationCodes = (Array.isArray(db.emailVerificationCodes) ? db.emailVerificationCodes : [])
+    .filter((item) => item?.codeHash && Number.isFinite(new Date(item.expiresAt).getTime()) && new Date(item.expiresAt).getTime() > now)
     .slice(-200);
 }
 
 async function sendOrderPasswordReset(db, user, requestedBy = "") {
-  if (!mailTransport) throw new Error("Şifrə sıfırlama e-poçtu hələ hazır deyil.");
+  if (!mailTransport) throw new Error("Şifre sıfırlama e-postası henüz hazır değil (SMTP yapılandırılmamış).");
   const email = String(user?.email || "").trim().toLocaleLowerCase("en-US");
   if (!email || user?.active === false || user?.joinPending === true) return false;
   const now = new Date();
   const token = randomBytes(32).toString("base64url");
+  const code = createSixDigitCode();
   pruneOrderPasswordResetTokens(db, now.getTime());
   db.passwordResetTokens = db.passwordResetTokens.filter((item) => String(item.userId) !== String(user.id));
   db.passwordResetTokens.push({
-    id: randomUUID(), userId: user.id, companyId: user.companyId || "ersa-folyo",
-    tokenHash: dailyPasswordResetTokenHash(token), createdAt: now.toISOString(), expiresAt: new Date(now.getTime() + 30 * 60 * 1000).toISOString(),
+    id: randomUUID(), userId: user.id, email, companyId: user.companyId || "ersa-folyo",
+    tokenHash: dailyPasswordResetTokenHash(token),
+    codeHash: dailyPasswordResetTokenHash(code),
+    createdAt: now.toISOString(), expiresAt: new Date(now.getTime() + 30 * 60 * 1000).toISOString(),
   });
   await writeDb(db);
   const link = `${ORDER_PUBLIC_URL}/?reset=${encodeURIComponent(token)}`;
+  const html = renderAriXEmailHtml({
+    badge: "GÜVENLİK · ŞİFRE SIFIRLAMA",
+    title: "Şifre Sıfırlama Kodunuz ve Bağlantınız",
+    greeting: `Merhaba ${user.name || user.username || ""},`,
+    bodyHtml: `
+      <p style="margin:0 0 10px;"><b>AriX Sipariş Sistemi</b> hesabınız için şifre yenileme talebinde bulundunuz. Giriş ekranındaki kod alanına aşağıdaki <b>6 haneli doğrulama kodunu</b> girebilir veya doğrudan aşağıdaki butona tıklayarak yeni şifrenizi belirleyebilirsiniz:</p>
+      <p style="margin:10px 0 0;font-size:12.5px;color:#64748b;">Bu kod ve bağlantı <b>30 dakika</b> süreyle geçerlidir. Eğer şifre sıfırlama talebini siz yapmadıysanız hesabınız güvendedir, bu e-postayı dikkate almayınız.</p>
+    `,
+    codeBox: code,
+    ctaLabel: "Şifremi Yenile",
+    ctaUrl: link,
+  });
   await mailTransport.sendMail({
-    from: SMTP_FROM,
+    from: SMTP_NOREPLY_FROM,
+    replyTo: "info@arix.az",
     to: email,
-    subject: "AriX Order şifrə sıfırlama",
-    text: `AriX Order şifrənizi yeniləmək üçün bu bağlantını açın:\n${link}\n\nBağlantı 30 dəqiqə qüvvədədir. Bu istəyi siz etməmisinizsə, e-poçtu nəzərə almayın.`,
+    subject: `AriX Şifre Sıfırlama Kodunuz: ${code}`,
+    text: `Merhaba ${user.name || ""},\n\nAriX Sipariş Sistemi şifrenizi yenilemek için 6 haneli doğrulama kodunuz:\n\n${code}\n\nGiriş ekranındaki kod alanına bu kodu girebilir veya doğrudan aşağıdaki bağlantıyı açabilirsiniz:\n${link}\n\nBu kod ve bağlantı 30 dakika geçerlidir. Bu isteği siz yapmadıysanız bu e-postayı dikkate almayın.\n\nPowered by AriX Sipariş sistemi - www.arix.az`,
+    html,
+    headers: { "X-Entity-Ref-ID": randomUUID() },
   });
   return true;
 }
 
-async function confirmOrderPasswordReset(db, token, password) {
+async function confirmOrderPasswordReset(db, token, password, email = "", code = "") {
   const now = Date.now();
   pruneOrderPasswordResetTokens(db, now);
-  const tokenHash = dailyPasswordResetTokenHash(token);
-  const reset = db.passwordResetTokens.find((item) => item.tokenHash === tokenHash && new Date(item.expiresAt).getTime() > now);
+  let reset = null;
+  if (token && token.length >= 20) {
+    const tokenHash = dailyPasswordResetTokenHash(token);
+    reset = db.passwordResetTokens.find((item) => item.tokenHash === tokenHash && new Date(item.expiresAt).getTime() > now);
+  } else if (code && email) {
+    const normalizedEmail = String(email).trim().toLocaleLowerCase("en-US");
+    const codeHash = dailyPasswordResetTokenHash(String(code).trim());
+    reset = db.passwordResetTokens.find((item) =>
+      item.codeHash === codeHash &&
+      String(item.email || "").toLocaleLowerCase("en-US") === normalizedEmail &&
+      new Date(item.expiresAt).getTime() > now
+    );
+  }
   if (!reset) return false;
   const user = db.authUsers.find((item) => String(item.id) === String(reset.userId) && String(item.companyId || "ersa-folyo") === String(reset.companyId || "ersa-folyo") && item.active !== false && item.joinPending !== true);
   if (!user) return false;
   setPassword(user, password, false);
+  user.onboardingRequired = false;
+  user.emailVerified = true;
   user.passwordResetAt = new Date(now).toISOString();
-  db.passwordResetTokens = db.passwordResetTokens.filter((item) => item.tokenHash !== tokenHash && String(item.userId) !== String(user.id));
+  db.passwordResetTokens = db.passwordResetTokens.filter((item) => String(item.userId) !== String(user.id));
   db.authSessions = db.authSessions.filter((session) => String(session.userId) !== String(user.id));
   await writeDb(db);
   return true;
@@ -3914,12 +4268,16 @@ async function handleAuth(req, res, parts) {
   if (req.method === "POST" && action === "password-reset-confirm") {
     const body = await parseBody(req);
     const token = String(body.token || "").trim();
+    const email = String(body.email || "").trim().toLocaleLowerCase("en-US");
+    const code = String(body.code || "").trim();
     const password = String(body.password || "");
-    if (token.length < 20) return send(res, 400, { error: "Şifrə yeniləmə bağlantısı düzgün deyil." });
+    if (token.length < 20 && (!code || !email)) {
+      return send(res, 400, { error: "Şifre yenileme kodu veya bağlantısı geçersiz." });
+    }
     const passwordError = passwordPolicyError(password);
     if (passwordError) return send(res, 400, { error: passwordError });
-    const changed = await confirmOrderPasswordReset(db, token, password);
-    if (!changed) return send(res, 400, { error: "Bu şifrə yeniləmə bağlantısının vaxtı bitib və ya artıq istifadə olunub." });
+    const changed = await confirmOrderPasswordReset(db, token, password, email, code);
+    if (!changed) return send(res, 400, { error: "Şifre yenileme kodunun veya bağlantısının süresi dolmuş ya da hatalı." });
     return send(res, 200, { ok: true });
   }
 
@@ -3929,11 +4287,21 @@ async function handleAuth(req, res, parts) {
 
   if (req.method === "POST" && action === "password") {
     const body = await parseBody(req);
-    const email = String(body.email ?? "").trim().toLocaleLowerCase("en-US");
+    const rawIdentifier = String(body.email ?? "").trim();
+    const emailLookup = rawIdentifier.toLocaleLowerCase("en-US");
+    const usernameLookup = normalizeUsername(rawIdentifier);
+    const nameLookup = rawIdentifier.toLocaleLowerCase("tr").replace(/\s+/g, " ");
     const password = String(body.password ?? "");
-    const user = db.authUsers.find((item) => String(item.email ?? "").trim().toLocaleLowerCase("en-US") === email);
+    const user = db.authUsers.find((item) => {
+      const itemUsername = normalizeUsername(item.username);
+      if (usernameLookup && itemUsername && itemUsername === usernameLookup) return true;
+      const itemEmail = String(item.email ?? "").trim().toLocaleLowerCase("en-US");
+      if (itemEmail && itemEmail === emailLookup) return true;
+      const itemName = String(item.name ?? "").trim().toLocaleLowerCase("tr").replace(/\s+/g, " ");
+      return Boolean(nameLookup && itemName === nameLookup);
+    });
     if (!user) return send(res, 404, { error: "Bu e-poçtla hesab tapılmadı. Qeydiyyata keçin.", registrationRequired: true });
-    if (!validPassword(user, password)) return send(res, 401, { error: "E-poçt və ya şifrə yanlışdır." });
+    if (!validPassword(user, password)) return send(res, 401, { error: "E-poçt/istifadəçi adı və ya şifrə yanlışdır." });
     if (user.joinPending) return send(res, 202, { pending: true });
     if (user.active === false) return send(res, 403, { error: "Hesab aktiv deyil. Şirkət sahibinin təsdiqini gözləyin." });
     user.lastLoginAt = new Date().toISOString();
@@ -3941,6 +4309,175 @@ async function handleAuth(req, res, parts) {
     await writeDb(db);
     setSessionCookie(req, res, session.token, Math.floor(session.ttl / 1000));
     return send(res, 200, { data: publicAuthUser(user), expiresAt: session.expiresAt.toISOString() });
+  }
+
+  if (req.method === "POST" && action === "email-verification-request") {
+    const user = requestAuthUser(req, db);
+    if (!user) return send(res, 401, { error: "Giriş oturumu gerekli." });
+    const body = await parseBody(req);
+    const email = String(body.email ?? user.email ?? "").trim().toLocaleLowerCase("en-US");
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return send(res, 400, { error: "Geçerli bir e-posta adresi girin." });
+    }
+    if (db.authUsers.some((item) => String(item.id) !== String(user.id) && String(item.email || "").trim().toLocaleLowerCase("en-US") === email)) {
+      return send(res, 409, { error: "Bu e-posta adresi başka bir kullanıcı tarafından kullanılıyor." });
+    }
+    if (!mailTransport) {
+      return send(res, 200, {
+        ok: true,
+        smtpConfigured: false,
+        message: "Sunucuda SMTP e-posta gönderici henüz tanımlı olmadığı için doğrulama kodu gönderilemedi. Bilgilerinizi doğrudan kaydedebilirsiniz.",
+      });
+    }
+    const now = Date.now();
+    pruneEmailVerificationCodes(db, now);
+    const code = createSixDigitCode();
+    db.emailVerificationCodes = (db.emailVerificationCodes || []).filter((item) => String(item.userId) !== String(user.id));
+    db.emailVerificationCodes.push({
+      id: randomUUID(),
+      userId: user.id,
+      email,
+      codeHash: dailyPasswordResetTokenHash(code),
+      createdAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + 15 * 60 * 1000).toISOString(),
+    });
+    await writeDb(db);
+    try {
+      await sendOrderEmailVerificationCodeEmail({ user, email, code });
+    } catch (error) {
+      console.error("Email verification mail failed", error);
+      return send(res, 502, { error: "Doğrulama e-postası gönderilemedi. SMTP ayarlarını kontrol edin veya şimdilik doğrulamadan kaydedin." });
+    }
+    return send(res, 200, {
+      ok: true,
+      smtpConfigured: true,
+      message: `${email} adresine 6 haneli doğrulama kodu gönderildi.`,
+    });
+  }
+
+  if (req.method === "POST" && action === "email-verification-confirm") {
+    const user = requestAuthUser(req, db);
+    if (!user) return send(res, 401, { error: "Giriş oturumu gerekli." });
+    const wasIncomplete = Boolean(!user.emailVerified || user.onboardingRequired || user.passwordChangeRequired || !user.passwordHash);
+    const body = await parseBody(req);
+    const email = String(body.email ?? user.email ?? "").trim().toLocaleLowerCase("en-US");
+    const code = String(body.code ?? "").trim();
+    if (!code || code.length < 4) return send(res, 400, { error: "6 haneli doğrulama kodunu girin." });
+    const now = Date.now();
+    pruneEmailVerificationCodes(db, now);
+    const codeHash = dailyPasswordResetTokenHash(code);
+    const match = (db.emailVerificationCodes || []).find(
+      (item) =>
+        String(item.userId) === String(user.id) &&
+        String(item.email || "").toLocaleLowerCase("en-US") === email &&
+        item.codeHash === codeHash &&
+        new Date(item.expiresAt).getTime() > now,
+    );
+    if (!match) {
+      return send(res, 400, { error: "Doğrulama kodu hatalı veya süresi dolmuş." });
+    }
+    if (db.authUsers.some((item) => String(item.id) !== String(user.id) && String(item.email || "").trim().toLocaleLowerCase("en-US") === email)) {
+      return send(res, 409, { error: "Bu e-posta adresi başka bir kullanıcı tarafından kullanılıyor." });
+    }
+    user.email = email;
+    user.emailVerified = true;
+    db.emailVerificationCodes = (db.emailVerificationCodes || []).filter((item) => String(item.userId) !== String(user.id));
+    const isNowComplete = Boolean(user.passwordHash && !user.passwordChangeRequired && user.emailVerified);
+    if (isNowComplete) {
+      user.onboardingRequired = false;
+    }
+    const shouldSendCompletionMail = Boolean(mailTransport && (wasIncomplete || !user.welcomeCompletionEmailSent) && isNowComplete);
+    if (shouldSendCompletionMail) {
+      user.welcomeCompletionEmailSent = true;
+    }
+    await writeDb(db);
+    if (shouldSendCompletionMail) {
+      void sendOrderOnboardingCompletedEmail({ user }).catch((err) => console.error("Onboarding welcome mail failed", err));
+    }
+    return send(res, 200, { data: publicAuthUser(user), message: "E-posta adresiniz başarıyla doğrulandı." });
+  }
+
+  if ((req.method === "POST" || req.method === "PATCH") && action === "profile") {
+    const user = requestAuthUser(req, db);
+    if (!user) return send(res, 401, { error: "Giriş oturumu gerekli." });
+    const wasIncomplete = Boolean(!user.passwordHash || user.passwordChangeRequired || !user.emailVerified || user.onboardingRequired);
+    const body = await parseBody(req);
+    const name = String(body.name ?? user.name ?? "").trim().replace(/\s+/g, " ");
+    const requestedUsername = body.username !== undefined ? normalizeUsername(body.username) : normalizeUsername(user.username || name);
+    const email = String(body.email ?? user.email ?? "").trim().toLocaleLowerCase("en-US");
+    const phone = String(body.phone ?? user.phone ?? "").trim();
+    const currentPassword = String(body.currentPassword ?? "");
+    const newPassword = String(body.newPassword ?? "");
+    const verificationCode = String(body.verificationCode ?? "").trim();
+
+    if (name.length < 2) return send(res, 400, { error: "Ad ve soyad en az 2 karakter olmalıdır." });
+    if (requestedUsername.length < 2) return send(res, 400, { error: "Kullanıcı adı en az 2 karakter olmalıdır (yalnızca harf, rakam, nokta veya alt çizgi)." });
+    if (db.authUsers.some((item) => String(item.id) !== String(user.id) && normalizeUsername(item.username) === requestedUsername)) {
+      return send(res, 409, { error: `@${requestedUsername} kullanıcı adı başka bir kullanıcı tarafından kullanılıyor.` });
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return send(res, 400, { error: "Geçerli bir e-posta adresi girin." });
+    }
+    if (db.authUsers.some((item) => String(item.id) !== String(user.id) && String(item.email || "").trim().toLocaleLowerCase("en-US") === email)) {
+      return send(res, 409, { error: "Bu e-posta adresi başka bir kullanıcı tarafından kullanılıyor." });
+    }
+
+    const requiresPasswordSetup = Boolean(user.passwordChangeRequired || !user.passwordHash);
+    const hasExistingPassword = Boolean(user.passwordHash);
+    if (requiresPasswordSetup && !newPassword) {
+      return send(res, 400, { error: "Lütfen hesabınız için yeni bir şifre belirleyin." });
+    }
+    if (newPassword) {
+      if (hasExistingPassword && !requiresPasswordSetup && !validPassword(user, currentPassword)) {
+        return send(res, 401, { error: "Mevcut şifreniz hatalı." });
+      }
+      const passwordError = passwordPolicyError(newPassword);
+      if (passwordError) return send(res, 400, { error: passwordError });
+      setPassword(user, newPassword, false);
+    }
+
+    const previousEmail = String(user.email || "").trim().toLocaleLowerCase("en-US");
+    user.name = name;
+    user.username = requestedUsername;
+    user.email = email;
+    user.phone = phone;
+    user.onboardingRequired = false;
+
+    if (verificationCode) {
+      const now = Date.now();
+      pruneEmailVerificationCodes(db, now);
+      const codeHash = dailyPasswordResetTokenHash(verificationCode);
+      const match = (db.emailVerificationCodes || []).find(
+        (item) =>
+          String(item.userId) === String(user.id) &&
+          String(item.email || "").toLocaleLowerCase("en-US") === email &&
+          item.codeHash === codeHash &&
+          new Date(item.expiresAt).getTime() > now,
+      );
+      if (!match) {
+        return send(res, 400, { error: "Girilen e-posta doğrulama kodu hatalı veya süresi dolmuş." });
+      }
+      user.emailVerified = true;
+      db.emailVerificationCodes = (db.emailVerificationCodes || []).filter((item) => String(item.userId) !== String(user.id));
+    } else if (email !== previousEmail) {
+      user.emailVerified = false;
+    }
+
+    const shouldSendCompletionMail = Boolean(
+      mailTransport &&
+      user.email &&
+      (wasIncomplete || Boolean(newPassword)) &&
+      (!user.welcomeCompletionEmailSent || Boolean(newPassword) || Boolean(verificationCode)),
+    );
+    if (shouldSendCompletionMail) {
+      user.welcomeCompletionEmailSent = true;
+    }
+
+    await writeDb(db);
+    if (shouldSendCompletionMail) {
+      void sendOrderOnboardingCompletedEmail({ user }).catch((err) => console.error("Onboarding welcome mail failed", err));
+    }
+    return send(res, 200, { data: publicAuthUser(user) });
   }
 
   if (req.method === "POST" && action === "register") {
@@ -4122,27 +4659,50 @@ async function handleEmployees(req, res, parts) {
 
   if (req.method === "POST" && !id) {
     const body = await parseBody(req);
-    const name = String(body.name ?? "").trim();
+    const rawName = String(body.name ?? "").trim().replace(/\s+/g, " ");
+    const rawUsername = normalizeUsername(body.username);
+    const name = rawName || rawUsername;
+    const usedUsernames = new Set(db.authUsers.map((u) => normalizeUsername(u.username)).filter(Boolean));
+    const username = rawUsername || allocateUniqueUsername({ name, email: body.email }, usedUsernames);
     const email = String(body.email ?? "").trim().toLocaleLowerCase("en-US");
     const role = String(body.role ?? "Əməkdaş").trim() || "Əməkdaş";
     const phone = String(body.phone ?? "").trim();
-    if (!name || !email || !email.includes("@")) return send(res, 400, { error: "Ad və düzgün e-poçt məcburidir." });
-    if (db.authUsers.some((user) => String(user.email).trim().toLocaleLowerCase("en-US") === email)) {
-      return send(res, 409, { error: "Bu e-poçtla əməkdaş artıq mövcuddur." });
+    if (!name || !username || username.length < 2) return send(res, 400, { error: "Kullanıcı adı veya Ad Soyad zorunludur (en az 2 karakter)." });
+    if (db.authUsers.some((user) => normalizeUsername(user.username) === username)) {
+      return send(res, 409, { error: `@${username} kullanıcı adı zaten kullanılıyor. Başka bir kullanıcı adı seçin.` });
     }
-    const temporaryPassword = String(body.temporaryPassword ?? "").trim() || createTemporaryPassword();
-    if (temporaryPassword.length < 8) return send(res, 400, { error: "İlkin şifrə ən az 8 simvol olmalıdır." });
+    if (email && !email.includes("@")) return send(res, 400, { error: "Geçerli bir e-posta adresi girin veya kullanıcının ilk girişte eklemesi için boş bırakın." });
+    if (email && db.authUsers.some((user) => String(user.email || "").trim().toLocaleLowerCase("en-US") === email)) {
+      return send(res, 409, { error: "Bu e-posta adresiyle kayıtlı kullanıcı zaten mevcut." });
+    }
+    const temporaryPassword = String(body.temporaryPassword ?? body.password ?? "").trim() || createTemporaryPassword();
+    if (temporaryPassword.length < 6) return send(res, 400, { error: "İlk şifre en az 6 karakter olmalıdır." });
+    const requireOnboarding = body.requireOnboarding !== false;
     const employee = {
-      id: randomUUID(), name, role, email, phone, active: true,
+      id: randomUUID(), name, username, role, email, phone, active: true,
+      emailVerified: false,
+      onboardingRequired: requireOnboarding || !email,
       permissions: ROLE_PERMISSIONS[normalizedRole(role)] ?? ROLE_PERMISSIONS["əməkdaş"],
       companyId: req.authUser.companyId, googleSubject: null,
       inviteCodeHash: null,
       invitedAt: new Date().toISOString(), createdAt: new Date().toISOString(),
     };
-    setPassword(employee, temporaryPassword, true);
+    setPassword(employee, temporaryPassword, requireOnboarding);
     db.authUsers.push(employee);
     await writeDb(db);
-    return send(res, 201, { data: publicEmployee(employee, db.pushSubscriptions || []), inviteCode: "", temporaryPassword });
+    let welcomeEmailSent = false;
+    if (email && mailTransport) {
+      try {
+        welcomeEmailSent = await sendOrderUserCreatedEmail({
+          user: employee,
+          temporaryPassword,
+          actorName: req.authUser?.name || "Yönetici",
+        });
+      } catch (err) {
+        console.error("Order user created email failed", err);
+      }
+    }
+    return send(res, 201, { data: publicEmployee(employee, db.pushSubscriptions || []), inviteCode: "", temporaryPassword, welcomeEmailSent });
   }
 
   if (req.method === "PATCH" && id) {
@@ -4150,12 +4710,28 @@ async function handleEmployees(req, res, parts) {
     if (!employee) return send(res, 404, { error: "Əməkdaş tapılmadı." });
     const body = await parseBody(req);
     if (String(employee.role).toLocaleLowerCase("az") === "sahib" && String(req.authUser.role).toLocaleLowerCase("az") !== "sahib") return send(res, 403, { error: "Sahib hesabını yalnız sahib dəyişə bilər." });
-    const name = String(body.name ?? employee.name).trim();
-    const email = String(body.email ?? employee.email).trim().toLocaleLowerCase("en-US");
-    if (!name || !email.includes("@")) return send(res, 400, { error: "Ad və düzgün e-poçt məcburidir." });
-    if (db.authUsers.some((user) => user !== employee && String(user.email).trim().toLocaleLowerCase("en-US") === email)) return send(res, 409, { error: "Bu e-poçt başqa əməkdaşda istifadə olunur." });
+    const name = String(body.name ?? employee.name ?? "").trim().replace(/\s+/g, " ");
+    const username = body.username !== undefined ? normalizeUsername(body.username) : normalizeUsername(employee.username || name);
+    const email = String(body.email ?? employee.email ?? "").trim().toLocaleLowerCase("en-US");
+    if (!name) return send(res, 400, { error: "Ad soyad zorunludur." });
+    if (!username || username.length < 2) return send(res, 400, { error: "Kullanıcı adı en az 2 karakter olmalıdır." });
+    if (db.authUsers.some((user) => user !== employee && normalizeUsername(user.username) === username)) {
+      return send(res, 409, { error: `@${username} kullanıcı adı başka bir kullanıcıda kullanılıyor.` });
+    }
+    if (email && !email.includes("@")) return send(res, 400, { error: "Geçerli bir e-posta adresi girin." });
+    if (email && db.authUsers.some((user) => user !== employee && String(user.email || "").trim().toLocaleLowerCase("en-US") === email)) return send(res, 409, { error: "Bu e-poçt başqa əməkdaşda istifadə olunur." });
+    const previousEmail = String(employee.email || "").trim().toLocaleLowerCase("en-US");
     employee.name = name;
+    employee.username = username;
     employee.email = email;
+    if (email !== previousEmail && body.emailVerified === undefined) {
+      employee.emailVerified = false;
+    } else if (typeof body.emailVerified === "boolean") {
+      employee.emailVerified = body.emailVerified;
+    }
+    if (typeof body.onboardingRequired === "boolean") {
+      employee.onboardingRequired = body.onboardingRequired;
+    }
     employee.phone = String(body.phone ?? employee.phone ?? "").trim();
     employee.role = String(body.role ?? employee.role).trim() || "Əməkdaş";
     if (body.notificationPreferences && typeof body.notificationPreferences === "object") {
@@ -4177,14 +4753,35 @@ async function handleEmployees(req, res, parts) {
     }
     employee.active = body.active === undefined ? employee.active !== false : body.active === true;
     let temporaryPassword = "";
-    if (body.resetPassword === true) {
+    const customPassword = String(body.temporaryPassword ?? body.password ?? "").trim();
+    if (customPassword) {
+      if (customPassword.length < 6) return send(res, 400, { error: "Şifre en az 6 karakter olmalıdır." });
+      temporaryPassword = customPassword;
+      const requireChange = body.requirePasswordChange !== false;
+      setPassword(employee, temporaryPassword, requireChange);
+      if (requireChange) employee.onboardingRequired = true;
+      db.authSessions = db.authSessions.filter((session) => String(session.userId) !== String(employee.id));
+    } else if (body.resetPassword === true) {
       temporaryPassword = createTemporaryPassword();
       setPassword(employee, temporaryPassword, true);
+      employee.onboardingRequired = true;
       db.authSessions = db.authSessions.filter((session) => String(session.userId) !== String(employee.id));
     }
     if (employee.active === false) db.authSessions = db.authSessions.filter((session) => String(session.userId) !== String(employee.id));
     await writeDb(db);
-    return send(res, 200, { data: publicEmployee(employee, db.pushSubscriptions || []), temporaryPassword });
+    let welcomeEmailSent = false;
+    if (temporaryPassword && employee.email && mailTransport) {
+      try {
+        welcomeEmailSent = await sendOrderUserCreatedEmail({
+          user: employee,
+          temporaryPassword,
+          actorName: req.authUser?.name || "Yönetici",
+        });
+      } catch (err) {
+        console.error("Order user password assigned email failed", err);
+      }
+    }
+    return send(res, 200, { data: publicEmployee(employee, db.pushSubscriptions || []), temporaryPassword, welcomeEmailSent });
   }
 
   if (req.method === "DELETE" && id) {
@@ -4448,6 +5045,174 @@ function activeOrderDayKey(db) {
     date = nextOrderDayKey(date);
   }
   return date;
+}
+
+function syncOrderApprovalFormOnItemsChange(db, order, { actor, userId, now, reason }) {
+  if (!order?.approvalForm) return false;
+  const exportDocuments = order.approvalForm.exportDocuments && typeof order.approvalForm.exportDocuments === "object"
+    ? structuredClone(order.approvalForm.exportDocuments)
+    : {};
+  const documentType = ["proforma", "commercial_invoice", "packing_list"].includes(String(order.approvalForm.documentType))
+    ? String(order.approvalForm.documentType)
+    : (order.isExport ? "proforma" : "domestic");
+  const targetForm = exportDocuments[documentType] || order.approvalForm;
+  if (!targetForm || !targetForm.number || targetForm.status === "rejected") return false;
+  let approvalRevisions = approvalFormRevisionList(order.approvalForm);
+  approvalRevisions = appendApprovalFormRevision(approvalRevisions, targetForm, {
+    at: targetForm.updatedAt || targetForm.approvedAt || targetForm.preparedAt || now,
+    by: targetForm.updatedBy || targetForm.approvedBy || targetForm.preparedBy || actor,
+    reason: targetForm.approvalNote || "",
+  });
+  const nextRejected = {
+    ...structuredClone(targetForm),
+    status: "rejected",
+    submittedForApproval: false,
+    rejectedAt: now,
+    rejectedBy: actor,
+    rejectionReason: reason,
+    updatedAt: now,
+    updatedBy: actor,
+  };
+  delete nextRejected.approvedAt;
+  delete nextRejected.approvedBy;
+  delete nextRejected.archive;
+  if (documentType !== "domestic") {
+    const { exportDocuments: _ignored, revisions: _ignoredRev, ...snapshot } = nextRejected;
+    exportDocuments[documentType] = snapshot;
+    nextRejected.exportDocuments = exportDocuments;
+  }
+  nextRejected.revisions = appendApprovalFormRevision(approvalRevisions, nextRejected, { at: now, by: actor, reason });
+  order.approvalForm = nextRejected;
+  if (order.exportPackingRequired) {
+    order.exportPackingRequired = false;
+    delete order.exportPackingStatus;
+    if (order.status === "preparing") {
+      order.status = "ready";
+      order.readyAt = order.readyAt || now;
+      order.history ??= [];
+      order.history.push({ status: "ready", at: now, by: actor });
+    }
+  }
+  order.audit ??= [];
+  order.audit.push({ id: randomUUID(), action: "approvalFormRejected", newValue: reason, by: actor, userId, at: now });
+  return true;
+}
+
+function nextChangeCardNumber(db, parentNumber) {
+  const existingNumbers = new Set((db.orderBoard || []).map((item) => String(item?.number || "")));
+  let seq = 1;
+  while (existingNumbers.has(`${parentNumber}-D${seq}`)) seq += 1;
+  return `${parentNumber}-D${seq}`;
+}
+
+function createChangeCardInNew(db, parentOrder, { items, removedOrderItems = [], summary, removed = [], added = [], reason = "", actor, userId, now, isExtra = false, isRemovalOnly = false }) {
+  const childNumber = nextChangeCardNumber(db, parentOrder.number);
+  const cardItems = isRemovalOnly ? structuredClone(removedOrderItems) : structuredClone(items).map((item) => ({
+    ...item,
+    preparedQuantity: null,
+    preparedRollCount: undefined,
+    preparedBy: undefined,
+    preparedAt: undefined,
+    ...(isExtra ? { isExtraAddition: true, addedAt: now, addedBy: actor } : {}),
+  }));
+  const child = {
+    id: randomUUID(),
+    number: childNumber,
+    customerName: parentOrder.customerName,
+    note: parentOrder.note || "",
+    businessDate: activeOrderDayKey(db),
+    status: "new",
+    isTest: Boolean(parentOrder.isTest),
+    isLoanReturn: Boolean(parentOrder.isLoanReturn),
+    isExport: Boolean(parentOrder.isExport),
+    ...(parentOrder.deliveryMethod ? { deliveryMethod: structuredClone(parentOrder.deliveryMethod) } : {}),
+    parentOrderId: parentOrder.id,
+    parentOrderNumber: parentOrder.number,
+    isChangeCard: true,
+    ...(isRemovalOnly ? { isRemovalOnlyChangeCard: true } : {}),
+    ...(isExtra ? { hasExtraAdditions: true } : {}),
+    ...(removedOrderItems.length ? { removedItemsSnapshot: structuredClone(removedOrderItems) } : {}),
+    warehouseChangeNotice: { summary, removed, added, changed: [], reason, at: now, by: actor },
+    items: cardItems,
+    originalItems: structuredClone(cardItems),
+    createdBy: actor,
+    createdByUserId: userId ?? null,
+    createdAt: now,
+    updatedAt: now,
+    history: [{ status: "new", at: now, by: actor }],
+    audit: [{ id: randomUUID(), action: "changeCardCreated", oldValue: parentOrder.number, newValue: summary, reason, by: actor, userId, at: now }],
+  };
+  db.orderBoard.push(child);
+  parentOrder.pendingWarehouseChange = {
+    changeOrderId: child.id,
+    changeOrderNumber: child.number,
+    summary,
+    at: now,
+    by: actor,
+  };
+  parentOrder.updatedAt = now;
+  return child;
+}
+
+function cancelChangeCardAndRestoreParent(db, changeCard, { actor, userId, now, reason = "Değişiklik kartı iptal edildi" }) {
+  if (!changeCard?.isChangeCard || !changeCard.parentOrderId) return null;
+  const parent = db.orderBoard.find((candidate) => String(candidate.id) === String(changeCard.parentOrderId));
+  if (parent) {
+    if (Array.isArray(changeCard.removedItemsSnapshot) && changeCard.removedItemsSnapshot.length) {
+      parent.items ??= [];
+      for (const restored of changeCard.removedItemsSnapshot) {
+        parent.items.push(structuredClone(restored));
+      }
+    }
+    if (parent.pendingWarehouseChange?.changeOrderId === changeCard.id || parent.pendingWarehouseChange?.changeOrderNumber === changeCard.number) {
+      delete parent.pendingWarehouseChange;
+    }
+    delete parent.warehouseChangeNotice;
+    parent.updatedAt = now;
+    parent.audit ??= [];
+    parent.audit.push({ id: randomUUID(), action: "changeCardCancelled", oldValue: changeCard.number, newValue: reason, by: actor, userId, at: now });
+    if (parent.approvalForm) {
+      const revisions = Array.isArray(parent.approvalForm.revisions) ? [...parent.approvalForm.revisions] : [];
+      const approvedRev = [...revisions].reverse().find((r) => (r.status === "approved" || r.form?.status === "approved") && r.form?.number);
+      if (approvedRev?.form) {
+        const restoredForm = structuredClone(approvedRev.form);
+        restoredForm.status = "approved";
+        if (restoredForm.exportDocuments?.proforma) {
+          restoredForm.exportDocuments.proforma.status = "approved";
+        }
+        restoredForm.revisions = revisions.filter((r) => r.status !== "rejected");
+        parent.approvalForm = restoredForm;
+      }
+    }
+  }
+  const idx = (db.orderBoard || []).findIndex((item) => String(item.id) === String(changeCard.id));
+  if (idx >= 0) {
+    db.orderBoard.splice(idx, 1);
+  }
+  changeCard.status = "cancelled";
+  changeCard.cancelledAt = now;
+  changeCard.cancelledBy = actor;
+  changeCard.cancellationReason = reason;
+  changeCard.updatedAt = now;
+  return parent;
+}
+
+function normalizeOrderDeliveryMethod(raw) {
+  if (!raw || typeof raw !== "object") return undefined;
+  const carrier = ["own_vehicle", "pickup", "cargo_pickup", "freight"].includes(String(raw.carrier))
+    ? String(raw.carrier)
+    : "own_vehicle";
+  const target = carrier === "own_vehicle"
+    ? (["customer", "cargo", "depot", "freight"].includes(String(raw.target)) ? String(raw.target) : "customer")
+    : carrier === "pickup"
+      ? (["customer", "cargo", "depot", "freight"].includes(String(raw.target)) ? String(raw.target) : "customer")
+      : undefined;
+  const detail = String(raw.detail || "").trim().slice(0, 200);
+  return {
+    carrier,
+    ...(target ? { target } : {}),
+    ...(detail ? { detail } : {}),
+  };
 }
 
 function nextOrderNumber(db, businessDate = activeOrderDayKey(db)) {
@@ -4776,7 +5541,7 @@ function deliveryWaitingProduct(db, line) {
     || (db.orderCatalog || []).find((product) => Number(product.id) === Number(line.productId));
 }
 
-function deliveryWaitingSummary(record) {
+function deliveryWaitingSummary(record, db = null) {
   const releases = Array.isArray(record.releases) ? record.releases : [];
   const sourceItems = new Map();
   for (const item of record.items || []) {
@@ -4817,9 +5582,49 @@ function deliveryWaitingSummary(record) {
       remainingRollCount: Math.max(0, Math.trunc(numberValue(item.orderedRollCount)) - released.rollCount - delivered.rollCount),
     };
   });
+  const groupForms = {};
+  if (db && Array.isArray(db.orderBoard)) {
+    const groupIds = new Set(items.map((item) => String(item.sourceGroupId || "invoice")));
+    const sourceOrders = (record.sourceOrderIds || [])
+      .map((sourceId) => db.orderBoard.find((o) => String(o.id) === String(sourceId)))
+      .filter(Boolean);
+    for (const gid of groupIds) {
+      let matchedOrder = sourceOrders.find((o) => o.documentOnly === true && String(o.documentOnlyGroupId || "") === gid);
+      if (!matchedOrder && gid.startsWith("order:")) {
+        const oid = gid.slice("order:".length);
+        matchedOrder = db.orderBoard.find((o) => String(o.id) === oid) || sourceOrders.find((o) => String(o.id) === oid);
+      }
+      if (!matchedOrder && sourceOrders.length === 1) {
+        matchedOrder = sourceOrders[0];
+      }
+      const activeForm = matchedOrder?.approvalForm?.exportDocuments?.proforma || matchedOrder?.approvalForm;
+      const extDoc = record.externalDocuments?.[gid];
+      if (activeForm) {
+        groupForms[gid] = {
+          hasForm: true,
+          status: activeForm.status || "draft",
+          submittedForApproval: Boolean(activeForm.submittedForApproval),
+          number: activeForm.number || "",
+          orderId: matchedOrder.id,
+          rejectionReason: activeForm.rejectionReason || "",
+        };
+      } else if (extDoc?.hasApprovalForm) {
+        groupForms[gid] = {
+          hasForm: true,
+          status: "external",
+          number: extDoc.approvalFormNumber || "Harici form",
+        };
+      } else {
+        groupForms[gid] = {
+          hasForm: false,
+          status: "none",
+        };
+      }
+    }
+  }
   const outstanding = items.some((item) => item.remainingQuantity > 0.000001 || item.remainingRollCount > 0);
   const active = releases.some((release) => !release.deliveredAt && !release.cancelledAt);
-  return { ...record, items, status: outstanding ? "waiting" : active ? "active" : "completed" };
+  return { ...record, items, groupForms, status: outstanding ? "waiting" : active ? "active" : "completed" };
 }
 
 function deferredReleaseForOrder(db, order) {
@@ -5608,24 +6413,38 @@ async function handleOrderBoard(req, res, url, parts) {
     } });
   }
 
+  if (req.method === "GET" && parts[1] === "notifications" && parts[2] === "recipients") {
+    if (workflowRole !== "owner" && !hasPermission(req.authUser, "notifications.broadcast") && !hasPermission(req.authUser, "employees.manage")) {
+      return send(res, 403, { error: "Duyuru alıcılarını görmek için yetkiniz yok." });
+    }
+    const users = db.authUsers
+      .filter((user) => user.active !== false && user.companyId === req.authUser?.companyId)
+      .map((user) => ({ id: user.id, name: user.name, role: user.role }))
+      .sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), "tr"));
+    return send(res, 200, { data: users });
+  }
+
   if (req.method === "POST" && parts[1] === "notifications" && parts[2] === "broadcast") {
-    if (workflowRole !== "owner" && !hasPermission(req.authUser, "employees.manage")) {
-      return send(res, 403, { error: "Toplu bildirim göndermek için kullanıcı yönetimi yetkisi gerekir." });
+    if (workflowRole !== "owner" && !hasPermission(req.authUser, "notifications.broadcast") && !hasPermission(req.authUser, "employees.manage")) {
+      return send(res, 403, { error: "Duyuru göndermek için yetkiniz yok." });
     }
     const body = await parseBody(req);
     const isTest = body.test === true;
     const title = String(isTest ? "AriX test bildirimi" : body.title || "").trim().slice(0, 100);
     const announcement = String(isTest ? "Bildirim sistemi çalışıyor." : body.message || "").trim().slice(0, 500);
     if (!title || !announcement) return send(res, 400, { error: "Bildirim başlığı ve mesajı zorunludur." });
+    const recipientUserIds = !isTest && Array.isArray(body.recipientUserIds)
+      ? body.recipientUserIds.map((value) => String(value || "").trim()).filter(Boolean)
+      : [];
     const message = `${announcement} · Gönderen: ${req.authUser?.name || "AriX"}`;
-    const result = await broadcastNotification(db, { title, message, type: isTest ? "broadcast_test" : "announcement", actor: req.authUser });
+    const result = await broadcastNotification(db, { title, message, type: isTest ? "broadcast_test" : "announcement", actor: req.authUser, recipientUserIds });
     await writeDb(db);
     return send(res, 201, { data: result });
   }
 
   if (req.method === "GET" && parts[1] === "notifications" && parts[2] === "history") {
-    if (workflowRole !== "owner" && !hasPermission(req.authUser, "employees.manage")) {
-      return send(res, 403, { error: "Bildirim geçmişini görmek için kullanıcı yönetimi yetkisi gerekir." });
+    if (workflowRole !== "owner" && !hasPermission(req.authUser, "notifications.broadcast") && !hasPermission(req.authUser, "employees.manage")) {
+      return send(res, 403, { error: "Bildirim geçmişini görmek için yetkiniz yok." });
     }
     const groups = new Map();
     for (const item of [...(db.orderNotifications || [])]
@@ -6247,9 +7066,108 @@ async function handleOrderBoard(req, res, url, parts) {
     if (Object.hasOwn(body, "addressLine1") || Object.hasOwn(body, "addressLine2")) {
       customer.address = [customer.addressLine1, customer.addressLine2].filter(Boolean).join(" · ");
     }
+    if (Array.isArray(body.priceQuotes)) {
+      customer.priceQuotes = body.priceQuotes.slice(0, 100);
+    }
     customer.updatedAt = new Date().toISOString();
     await writeDb(db);
     return send(res, 200, { data: customer });
+  }
+
+  if (req.method === "POST" && parts[1] === "customers" && parts[2] && parts[3] === "price-quotes") {
+    if (workflowRole !== "owner" && !hasPermission(req.authUser, "counterparties.manage") && !hasPermission(req.authUser, "orders.create")) {
+      return send(res, 403, { error: "Fiyat teklifi kaydetmek için yetkiniz yok." });
+    }
+    const customer = db.orderCustomers.find((item) => String(item.id) === String(parts[2]));
+    if (!customer) return notFound(res);
+    const body = await parseBody(req);
+    const priceSource = body.priceSource === "ANTREPO_TRANSIT" ? "ANTREPO_TRANSIT" : "DEPO";
+    const currency = ["USD", "EUR", "TRY"].includes(String(body.currency)) ? String(body.currency) : "USD";
+    const termsLanguage = ["tr", "en", "az", "ru"].includes(String(body.termsLanguage)) ? String(body.termsLanguage) : "tr";
+    const termsText = String(body.termsText ?? "").trim();
+    const layoutVariant = body.layoutVariant === "corporate" ? "corporate" : "classic";
+    const quoteDate = String(body.date ?? new Date().toISOString().slice(0, 10)).slice(0, 10);
+    const note = String(body.note ?? "").trim().slice(0, 500);
+    const prices = Object.fromEntries(
+      Object.entries(body.prices && typeof body.prices === "object" ? body.prices : {})
+        .map(([code, price]) => [String(code).trim().toLocaleUpperCase("tr"), Number(price)])
+        .filter(([code, price]) => code && Number.isFinite(price) && price > 0),
+    );
+    const existingQuotes = Array.isArray(customer.priceQuotes) ? customer.priceQuotes : [];
+    const nextRevision = existingQuotes.reduce((maxRev, item) => Math.max(maxRev, Number(item.revision) || 0), 0) + 1;
+    const revTag = `Rev.${String(nextRevision).padStart(2, "0")}`;
+    const baseQuoteNumber = String(body.quoteNumber || `FT-${quoteDate.replace(/-/g, "").slice(2)}`).trim();
+    const fullQuoteNumber = `${baseQuoteNumber}-${revTag}`;
+
+    const prevQuote = existingQuotes.find((item) => (item.priceSource || "DEPO") === priceSource) || existingQuotes[0] || null;
+    const prevPrices = (prevQuote && prevQuote.prices && typeof prevQuote.prices === "object") ? prevQuote.prices : {};
+    const allCodes = new Set([...Object.keys(prevPrices), ...Object.keys(prices)]);
+    const changes = [];
+    for (const code of [...allCodes].sort((a, b) => a.localeCompare(b, "tr"))) {
+      const oldPrice = Number(prevPrices[code]) > 0 ? Number(prevPrices[code]) : null;
+      const newPrice = Number(prices[code]) > 0 ? Number(prices[code]) : null;
+      if (oldPrice === newPrice) continue;
+      const catalogItem = (db.orderCatalog || []).find((p) => String(p.code || p.sku || p.id).trim().toLocaleUpperCase("tr") === code);
+      changes.push({
+        code,
+        name: catalogItem?.name || code,
+        oldPrice,
+        newPrice,
+        kind: oldPrice === null ? "added" : newPrice === null ? "removed" : "changed",
+      });
+    }
+
+    const record = {
+      id: randomUUID(),
+      quoteNumber: fullQuoteNumber,
+      baseQuoteNumber,
+      revision: nextRevision,
+      date: quoteDate,
+      createdAt: new Date().toISOString(),
+      createdBy: req.authUser?.name || "Satış",
+      createdByUserId: req.authUser?.id || "",
+      priceSource,
+      currency,
+      termsLanguage,
+      termsText,
+      layoutVariant,
+      note,
+      pricedCount: Object.keys(prices).length,
+      prices,
+      customerSnapshot: {
+        name: String(body.customerName || customer.name || "").trim(),
+        contact: String(body.customerContact ?? customer.contact ?? "").trim(),
+        phone: String(body.customerPhone ?? customer.phone ?? "").trim(),
+        email: String(body.customerEmail ?? customer.email ?? "").trim(),
+        salesRepresentative: String(body.salesRepresentative ?? customer.salesRepresentative ?? "").trim(),
+        country: String(body.customerCountry ?? customer.country ?? "").trim(),
+        addressLine1: String(body.addressLine1 ?? customer.addressLine1 ?? "").trim(),
+        addressLine2: String(body.addressLine2 ?? customer.addressLine2 ?? "").trim(),
+      },
+      changes,
+    };
+
+    customer.priceQuotes = [record, ...existingQuotes].slice(0, 100);
+    customer.updatedAt = record.createdAt;
+    await writeDb(db);
+    return send(res, 201, { data: { quote: record, customer } });
+  }
+
+  if (req.method === "POST" && parts[1] === "customers" && parts[2] === "price-quote-pdf") {
+    const body = await parseBody(req, 8_000_000);
+    const html = String(body.html || "");
+    if (!html || html.length > 7_500_000) return send(res, 400, { error: "Fiyat teklifi PDF içeriği geçersiz." });
+    try {
+      const pdf = await renderOrderApprovalPdf(html);
+      res.writeHead(200, {
+        "content-type": "application/pdf",
+        "content-length": pdf.length,
+        "cache-control": "no-store",
+      });
+      return res.end(pdf);
+    } catch (error) {
+      return send(res, error.statusCode || 503, { error: `Fiyat teklifi PDF oluşturulamadı: ${error.message}` });
+    }
   }
 
   if (req.method === "DELETE" && parts[1] === "customers" && parts[2]) {
@@ -6327,7 +7245,7 @@ async function handleOrderBoard(req, res, url, parts) {
       const orderNumber = nextOrderNumber(db, businessDate);
       const customer = db.orderCustomers.find((item) => String(item.name || "").trim().toLocaleLowerCase("tr") === offer.customerName.trim().toLocaleLowerCase("tr"));
       const isExport = offer.documentType === "export";
-      const approvalForm = { number: isExport ? exportApprovalDocumentNumber("proforma", orderNumber) : documentNumberFromSource("SOF", orderNumber), documentType: isExport ? "proforma" : "domestic", proformaNumber: isExport ? exportApprovalDocumentNumber("proforma", orderNumber) : undefined, date: now.slice(0, 10), revisionDate: now.slice(0, 16), salesRepresentative: normalizeSalesRepresentativeName(customer?.salesRepresentative || req.authUser?.name || ""), salesRepresentativeUserId: String(customer?.salesRepresentativeUserId || req.authUser?.id || ""), currency: offer.currency, exchangeRate: 1, priceSource: "DEPO", vatIncluded: false, lines: offer.items.map((item) => ({ productId: item.productId, productCode: item.productCode, productName: item.productName, quantity: Number(item.quantity) || 0, rollCount: Number(item.rollCount) || 0, unitPrice: Number(item.unitPrice) || 0, discountRate: Number(item.discountRate) || 0, vatRate: isExport ? 0 : Number(item.vatRate) || 0, hsCode: "392043100000" })), overallDiscountRate: Math.min(100, Math.max(0, Number(offer.overallDiscountRate) || 0)), extraCharge: 0, extraChargeLabel: "Nakliye / ek ücret", paymentTerms: "", deliveryTerms: "", note: offer.note || "", status: "draft", submittedForApproval: false, customerName: offer.customerName, customerContact: customer?.contact || "", customerAddress: customer?.addressLine1 || customer?.address || "", customerPhone: customer?.phone || "", customerEmail: customer?.email || "", preparedAt: now, preparedBy: req.authUser?.name || "Satışçı", preparedByUserId: req.authUser?.id || null, updatedAt: now, updatedBy: req.authUser?.name || "Satışçı" };
+      const approvalForm = { number: isExport ? exportApprovalDocumentNumber("proforma", orderNumber) : documentNumberFromSource("SOF", orderNumber), documentType: isExport ? "proforma" : "domestic", proformaNumber: isExport ? exportApprovalDocumentNumber("proforma", orderNumber) : undefined, date: now.slice(0, 10), revisionDate: now.slice(0, 16), salesRepresentative: normalizeSalesRepresentativeName(customer?.salesRepresentative || req.authUser?.name || ""), salesRepresentativeUserId: String(customer?.salesRepresentativeUserId || req.authUser?.id || ""), currency: offer.currency, exchangeRate: 1, priceSource: "DEPO", vatIncluded: false, lines: offer.items.map((item) => ({ productId: item.productId, productCode: item.productCode, productName: item.productName, quantity: Number(item.quantity) || 0, rollCount: Number(item.rollCount) || 0, unitPrice: Number(item.unitPrice) || 0, discountRate: Number(item.discountRate) || 0, vatRate: Number(item.vatRate) || 0, hsCode: "392043100000" })), overallDiscountRate: Math.min(100, Math.max(0, Number(offer.overallDiscountRate) || 0)), extraCharge: 0, extraChargeLabel: "Nakliye / ek ücret", paymentTerms: "", deliveryTerms: "", note: offer.note || "", status: "draft", submittedForApproval: false, customerName: offer.customerName, customerContact: customer?.contact || "", customerAddress: customer?.addressLine1 || customer?.address || "", customerPhone: customer?.phone || "", customerEmail: customer?.email || "", preparedAt: now, preparedBy: req.authUser?.name || "Satışçı", preparedByUserId: req.authUser?.id || null, updatedAt: now, updatedBy: req.authUser?.name || "Satışçı" };
       const offerFormVersion = { ...structuredClone(approvalForm), number: offer.number, proformaNumber: isExport ? offer.number : undefined, date: String(offer.createdAt || now).slice(0, 10), revisionDate: String(offer.updatedAt || now).slice(0, 16), status: "approved", submittedForApproval: false, approvedAt: offer.approvedAt || now, approvedBy: offer.approvedBy || req.authUser?.name || "Satışçı", updatedAt: offer.updatedAt || now, updatedBy: offer.approvedBy || req.authUser?.name || "Satışçı" };
       approvalForm.revisions = [{ id: randomUUID(), documentType: approvalForm.documentType, status: "approved", createdAt: offerFormVersion.updatedAt, createdBy: offerFormVersion.updatedBy, reason: `Teklif formu · ${offer.number} siparişe aktarıldı`, form: offerFormVersion }];
       const order = { id: randomUUID(), number: orderNumber, customerName: offer.customerName, note: offer.note || `Tekliften aktarıldı: ${offer.number}`, originalText: `Tekliften aktarıldı: ${offer.number}`, businessDate, status: "new", isTest: false, isLoanReturn: false, isExport, quoteId: offer.id, quoteNumber: offer.number, quoteOverallDiscountRate: Math.min(100, Math.max(0, Number(offer.overallDiscountRate) || 0)), items, originalItems: structuredClone(items), approvalForm, createdBy: req.authUser?.name || "Satışçı", createdByUserId: req.authUser?.id || null, createdAt: now, updatedAt: now, history: [{ status: "new", at: now, by: req.authUser?.name || "Satışçı" }], audit: [{ id: randomUUID(), action: "createdFromOffer", newValue: offer.number, by: req.authUser?.name || "Satışçı", userId: req.authUser?.id, at: now }] };
@@ -6384,10 +7302,21 @@ async function handleOrderBoard(req, res, url, parts) {
     const canViewAll = workflowRole === "owner" || hasPermission(req.authUser, "order_forms.view_all");
     const actorId = String(req.authUser?.id || "");
     const actorName = normalizeSalesRepresentativeName(req.authUser?.name || "");
+    const activeWaitingIds = new Set((db.deliveryWaiting || []).map((w) => String(w.id)));
     const data = db.orderBoard
       // Teslimatı ertelenen sipariş aktif panodan kalkar, ancak onay formu
-      // satış belgesi olarak görünmeye devam etmelidir.
-      .filter((order) => !order.archivedAt || Boolean(order.deferredDeliveryWaitingId))
+      // satış belgesi olarak görünmeye devam etmelidir. Teslimat bekleyen
+      // kaydı silinmişse (ve özellikle documentOnly / reddedilmiş ise) artık gösterilmez.
+      .filter((order) => {
+        if (order.deletedAt) return false;
+        if (order.documentOnly && order.deliveryWaitingSourceId && !activeWaitingIds.has(String(order.deliveryWaitingSourceId))) {
+          return false;
+        }
+        if (order.deferredDeliveryWaitingId && !activeWaitingIds.has(String(order.deferredDeliveryWaitingId))) {
+          return false;
+        }
+        return !order.archivedAt || Boolean(order.deferredDeliveryWaitingId);
+      })
       .filter((order) => !order.isTest || workflowRole === "owner" || (
         String(order.createdByUserId || "") === actorId ||
         normalizeSalesRepresentativeName(order.createdBy || "") === actorName
@@ -6482,7 +7411,7 @@ async function handleOrderBoard(req, res, url, parts) {
   }
 
   if (parts[1] === "delivery-waiting") {
-    const canManageWaiting = workflowRole === "owner" || hasPermission(req.authUser, "orders.create") || hasPermission(req.authUser, "order_forms.edit");
+    const canManageWaiting = workflowRole === "owner" || hasPermission(req.authUser, "orders.create") || hasPermission(req.authUser, "orders.edit") || hasPermission(req.authUser, "order_forms.edit");
     if (!canManageWaiting) return send(res, 403, { error: "Teslimat bekleyen satışları yönetme yetkiniz yok." });
     const canViewAllWaiting = workflowRole === "owner" || hasPermission(req.authUser, "orders.view_all");
     const actorId = String(req.authUser?.id || "");
@@ -6501,7 +7430,7 @@ async function handleOrderBoard(req, res, url, parts) {
     if (req.method === "GET" && !waitingId) {
       const data = (db.deliveryWaiting || [])
         .filter(maySeeWaiting)
-        .map(deliveryWaitingSummary)
+        .map((record) => deliveryWaitingSummary(record, db))
         .sort((left, right) => String(right.updatedAt || right.createdAt).localeCompare(String(left.updatedAt || left.createdAt)));
       return send(res, 200, { data });
     }
@@ -6528,7 +7457,7 @@ async function handleOrderBoard(req, res, url, parts) {
       };
       db.deliveryWaiting.unshift(record);
       await writeDb(db);
-      return send(res, 201, { data: deliveryWaitingSummary(record) });
+      return send(res, 201, { data: deliveryWaitingSummary(record, db) });
     }
 
     const waiting = (db.deliveryWaiting || []).find((record) => String(record.id) === waitingId);
@@ -6539,6 +7468,9 @@ async function handleOrderBoard(req, res, url, parts) {
       const hasHistory = (waiting.releases || []).some((release) => !release.cancelledAt);
       if (hasHistory) return send(res, 409, { error: "Aktife gönderilmiş veya teslim edilmiş partisi olan kayıt silinemez. Önce ilgili partiyi iptal edin." });
       db.deliveryWaiting = (db.deliveryWaiting || []).filter((record) => String(record.id) !== waitingId);
+      db.orderBoard = (db.orderBoard || []).filter(
+        (o) => !(o.documentOnly === true && String(o.deliveryWaitingSourceId || "") === waitingId)
+      );
       await writeDb(db);
       return send(res, 200, { data: { id: waitingId, deleted: true } });
     }
@@ -6569,7 +7501,101 @@ async function handleOrderBoard(req, res, url, parts) {
       waiting.updatedAt = new Date().toISOString();
       waiting.updatedBy = req.authUser?.name || "Kullanıcı";
       await writeDb(db);
-      return send(res, 200, { data: deliveryWaitingSummary(waiting) });
+      return send(res, 200, { data: deliveryWaitingSummary(waiting, db) });
+    }
+
+    if (req.method === "PATCH" && parts[3] === "items") {
+      const body = await parseBody(req);
+      const groupId = String(body.groupId || "invoice");
+      const summary = deliveryWaitingSummary(waiting, db);
+      const groupForm = summary.groupForms?.[groupId];
+      // Item removal and meter editing are allowed when no order form has been created yet,
+      // or when the order form is in draft (not submitted) or rejected state.
+      const isFormLocked = groupForm && (
+        groupForm.status === "approved" ||
+        groupForm.status === "external" ||
+        (groupForm.status === "draft" && groupForm.submittedForApproval === true)
+      );
+      if (isFormLocked) {
+        return send(res, 409, {
+          error: groupForm.status === "approved"
+            ? "Sipariş formu onaylanmış kayıtlarda ürün çıkarma veya metre değişikliği yapılamaz. Önce sipariş formunu reddedin."
+            : groupForm.status === "external"
+            ? "Harici sipariş formu işaretlenmiş kayıtta ürün düzenlemek için önce Belgeler sekmesinden harici form işaretini kaldırın."
+            : "Sipariş formu onay bekliyor durumunda. Ürün çıkarmak veya metre değiştirmek için önce formu reddedin veya geri çekin.",
+        });
+      }
+      const action = String(body.action || "");
+      const waitingItemId = String(body.waitingItemId || "");
+      const targetIndex = (waiting.items || []).findIndex((item) => String(item.id) === waitingItemId);
+      if (targetIndex < 0) return send(res, 404, { error: "Düzenlenecek ürün satırı bulunamadı." });
+      const targetItem = waiting.items[targetIndex];
+      const summaryItem = summary.items.find((item) => String(item.id) === waitingItemId);
+      const committedQty = Number(((summaryItem?.releasedQuantity || 0) + (summaryItem?.deliveredQuantity || 0)).toFixed(3));
+      const committedRolls = (summaryItem?.releasedRollCount || 0) + (summaryItem?.deliveredRollCount || 0);
+      const now = new Date().toISOString();
+      const actor = req.authUser?.name || "Kullanıcı";
+
+      if (action === "remove") {
+        if (committedQty > 0.000001 || committedRolls > 0) {
+          return send(res, 409, { error: `${targetItem.productName} ürününün aktif siparişte veya teslim edilmiş miktarı bulunuyor (${committedQty} mt). Tamamen çıkarılamaz; yalnız kalan miktar kadar düşürülebilir.` });
+        }
+        const groupItems = (waiting.items || []).filter((item) => String(item.sourceGroupId || "invoice") === String(targetItem.sourceGroupId || "invoice"));
+        if (groupItems.length <= 1) {
+          return send(res, 400, { error: "Kayıttaki son ürün satırı çıkarılamaz. Kaydın tamamını silmek için üstteki Sil butonunu kullanın." });
+        }
+        waiting.items.splice(targetIndex, 1);
+      } else if (action === "update") {
+        const nextQuantity = Math.max(0, numberValue(body.quantity));
+        const nextRolls = Math.max(0, Math.trunc(numberValue(body.orderedRollCount ?? body.rollCount ?? targetItem.orderedRollCount)));
+        if (!(nextQuantity > 0 || nextRolls > 0)) {
+          return send(res, 400, { error: "Metre veya rulo miktarından en az biri sıfırdan büyük olmalıdır." });
+        }
+        if (nextQuantity + 0.000001 < committedQty || nextRolls < committedRolls) {
+          return send(res, 409, { error: `${targetItem.productName} için yeni miktar, aktif/teslim edilmiş miktardan (${committedQty} mt · ${committedRolls} rulo) az olamaz.` });
+        }
+        targetItem.quantity = Number(nextQuantity.toFixed(3));
+        targetItem.orderedRollCount = nextRolls;
+        if (targetItem.preparedQuantity != null) targetItem.preparedQuantity = Number(nextQuantity.toFixed(3));
+        if (targetItem.preparedRollCount != null) targetItem.preparedRollCount = nextRolls;
+      } else {
+        return send(res, 400, { error: "Geçersiz işlem türü." });
+      }
+
+      // Sync any linked source orders (documentOnly order or deferred order)
+      const currentGroupItems = (waiting.items || []).filter((item) => String(item.sourceGroupId || "invoice") === groupId);
+      const sourceOrders = (waiting.sourceOrderIds || [])
+        .map((sourceId) => db.orderBoard.find((o) => String(o.id) === String(sourceId)))
+        .filter(Boolean);
+      for (const srcOrder of sourceOrders) {
+        const matchesGroup = (srcOrder.documentOnly === true && String(srcOrder.documentOnlyGroupId || "") === groupId)
+          || `order:${srcOrder.id}` === groupId
+          || sourceOrders.length === 1;
+        if (!matchesGroup) continue;
+        srcOrder.items = currentGroupItems.map((item) => ({
+          ...structuredClone(item),
+          quantity: Math.max(0, numberValue(item.quantity)),
+          orderedRollCount: Math.max(0, Math.trunc(numberValue(item.orderedRollCount))),
+          preparedQuantity: srcOrder.status === "ready" ? Math.max(0, numberValue(item.quantity)) : (item.preparedQuantity ?? null),
+          preparedRollCount: srcOrder.status === "ready" ? Math.max(0, Math.trunc(numberValue(item.orderedRollCount))) : (item.preparedRollCount ?? null),
+        }));
+        srcOrder.originalItems = structuredClone(srcOrder.items);
+        srcOrder.updatedAt = now;
+        if (srcOrder.approvalForm) {
+          syncOrderApprovalFormOnItemsChange(db, srcOrder, {
+            actor,
+            userId: req.authUser?.id,
+            now,
+            reason: action === "remove" ? `Teslimat bekleyenlerden ürün çıkarıldı: ${targetItem.productName}` : `Teslimat bekleyenlerde miktar güncellendi: ${targetItem.productName}`,
+            submitForApproval: false,
+          });
+        }
+      }
+
+      waiting.updatedAt = now;
+      waiting.updatedBy = actor;
+      await writeDb(db);
+      return send(res, 200, { data: deliveryWaitingSummary(waiting, db) });
     }
 
     if (req.method === "POST" && parts[3] === "documents" && parts[4] === "create-form") {
@@ -6578,7 +7604,10 @@ async function handleOrderBoard(req, res, url, parts) {
       const groupItems = (waiting.items || []).filter((item) => String(item.sourceGroupId || "invoice") === groupId);
       if (!groupItems.length) return send(res, 400, { error: "Sipariş formu için fatura grubu bulunamadı." });
       const existing = (waiting.sourceOrderIds || []).map((sourceId) => db.orderBoard.find((order) => String(order.id) === String(sourceId))).find((order) => order && order.documentOnly === true && String(order.documentOnlyGroupId || "") === groupId);
-      if (existing) return send(res, 200, { data: { waiting: deliveryWaitingSummary(waiting), order: orderWithPresence(existing, req.authUser) } });
+      if (existing) {
+        existing.items = groupItems.map((item) => ({ ...structuredClone(item), quantity: Math.max(0, numberValue(item.quantity)), orderedRollCount: Math.max(0, Math.trunc(numberValue(item.orderedRollCount))), preparedQuantity: Math.max(0, numberValue(item.quantity)), preparedRollCount: Math.max(0, Math.trunc(numberValue(item.orderedRollCount))) }));
+        return send(res, 200, { data: { waiting: deliveryWaitingSummary(waiting, db), order: orderWithPresence(existing, req.authUser) } });
+      }
       const now = new Date().toISOString();
       const actor = req.authUser?.name || "Kullanıcı";
       const order = {
@@ -6595,33 +7624,7 @@ async function handleOrderBoard(req, res, url, parts) {
       waiting.sourceOrderNumbers = [...new Set([...(waiting.sourceOrderNumbers || []), order.number])];
       waiting.updatedAt = now; waiting.updatedBy = actor;
       await writeDb(db);
-      return send(res, 201, { data: { waiting: deliveryWaitingSummary(waiting), order: orderWithPresence(order, req.authUser) } });
-    }
-
-    if (req.method === "POST" && parts[3] === "documents" && parts[4] === "create-form") {
-      const body = await parseBody(req);
-      const groupId = String(body.groupId || "invoice");
-      const groupItems = (waiting.items || []).filter((item) => String(item.sourceGroupId || "invoice") === groupId);
-      if (!groupItems.length) return send(res, 400, { error: "Sipariş formu için fatura grubu bulunamadı." });
-      const existing = (waiting.sourceOrderIds || []).map((sourceId) => db.orderBoard.find((order) => String(order.id) === String(sourceId))).find((order) => order && order.documentOnly === true && String(order.documentOnlyGroupId || "") === groupId);
-      if (existing) return send(res, 200, { data: { waiting: deliveryWaitingSummary(waiting), order: orderWithPresence(existing, req.authUser) } });
-      const now = new Date().toISOString();
-      const actor = req.authUser?.name || "Kullanıcı";
-      const order = {
-        id: randomUUID(), number: nextOrderNumber(db, activeOrderDayKey(db)), customerName: waiting.customerName,
-        note: String(waiting.note || "").trim(), originalText: "Teslimat bekleyen toplam sipariş formu",
-        businessDate: activeOrderDayKey(db), status: "ready", documentOnly: true, documentOnlyGroupId: groupId,
-        isDeferredDelivery: true, deliveryWaitingSourceId: waiting.id, deliveryWaitingNumber: waiting.number,
-        items: groupItems.map((item) => ({ ...structuredClone(item), quantity: Math.max(0, numberValue(item.quantity)), orderedRollCount: Math.max(0, Math.trunc(numberValue(item.orderedRollCount))), preparedQuantity: Math.max(0, numberValue(item.quantity)), preparedRollCount: Math.max(0, Math.trunc(numberValue(item.orderedRollCount)))})),
-        originalItems: structuredClone(groupItems), createdBy: actor, createdByUserId: req.authUser?.id || null, createdAt: now, updatedAt: now,
-        history: [{ status: "ready", at: now, by: actor, reason: "Teslimat bekleyen toplam formu için oluşturuldu." }], audit: [{ id: randomUUID(), action: "deliveryWaitingTotalFormCreated", newValue: waiting.number, by: actor, userId: req.authUser?.id, at: now }],
-      };
-      db.orderBoard.push(order);
-      waiting.sourceOrderIds = [...new Set([...(waiting.sourceOrderIds || []), order.id])];
-      waiting.sourceOrderNumbers = [...new Set([...(waiting.sourceOrderNumbers || []), order.number])];
-      waiting.updatedAt = now; waiting.updatedBy = actor;
-      await writeDb(db);
-      return send(res, 201, { data: { waiting: deliveryWaitingSummary(waiting), order: orderWithPresence(order, req.authUser) } });
+      return send(res, 201, { data: { waiting: deliveryWaitingSummary(waiting, db), order: orderWithPresence(order, req.authUser) } });
     }
 
     if (req.method === "POST" && parts[3] === "release") {
@@ -6845,7 +7848,7 @@ async function handleOrderBoard(req, res, url, parts) {
       waiting.updatedBy = actor;
       await notifyUsers(db, order, db.authUsers.filter((user) => orderWorkflowRole(user) === "warehouse" || hasPermission(user, "orders.prepare")), "order_created", "Yeni planlı teslimat", `${actor} tarafından aktife gönderildi · ${order.number} · ${order.customerName}`, req.authUser);
       await writeDb(db);
-      return send(res, 201, { data: { waiting: deliveryWaitingSummary(waiting), order: orderWithPresence(order, req.authUser) } });
+      return send(res, 201, { data: { waiting: deliveryWaitingSummary(waiting, db), order: orderWithPresence(order, req.authUser) } });
     }
     return notFound(res);
   }
@@ -7081,6 +8084,11 @@ async function handleOrderBoard(req, res, url, parts) {
       await writeDb(db);
       return send(res, 201, { data: { deferred: true, waiting: deliveryWaitingSummary(waiting) } });
     }
+    const shouldLock = body.locked === true;
+    if (shouldLock && workflowRole !== "owner" && !hasPermission(req.authUser, "orders.lock")) {
+      return send(res, 403, { error: "Siparişi kilitleme yetkiniz yok." });
+    }
+    const lockReason = shouldLock ? String(body.lockReason || "").trim().slice(0, 300) : "";
     const order = {
       id: randomUUID(),
       number: nextOrderNumber(db, businessDate),
@@ -7093,6 +8101,13 @@ async function handleOrderBoard(req, res, url, parts) {
       isLoanReturn,
       loanSourceDocumentId: isLoanReturn ? String(body.loanSourceDocumentId || "").trim() : "",
       isExport,
+      ...(body.deliveryMethod ? { deliveryMethod: normalizeOrderDeliveryMethod(body.deliveryMethod) } : {}),
+      ...(shouldLock ? {
+        lockedAt: now,
+        lockedBy: req.authUser?.name ?? "Satışçı",
+        lockedByUserId: req.authUser?.id ?? "",
+        lockReason,
+      } : {}),
       items: items.map((item) => ({ ...item, ...normalizeOrderCutAllowance({ ...item, cutAllowanceApplied: false, cutPieceCount: 0, cutAllowancePerPiece: 0 }), preparedQuantity: null })),
       originalItems: items.map((item) => ({ ...item, ...normalizeOrderCutAllowance({ ...item, cutAllowanceApplied: false, cutPieceCount: 0, cutAllowancePerPiece: 0 }), preparedQuantity: null })),
       createdBy: req.authUser?.name ?? "Satışçı",
@@ -7100,12 +8115,136 @@ async function handleOrderBoard(req, res, url, parts) {
       createdAt: now,
       updatedAt: now,
       history: [{ status: "new", at: now, by: req.authUser?.name ?? "Satışçı" }],
-      audit: [{ id: randomUUID(), action: "created", by: req.authUser?.name ?? "Satışçı", userId: req.authUser?.id, at: now }],
+      audit: [
+        { id: randomUUID(), action: "created", by: req.authUser?.name ?? "Satışçı", userId: req.authUser?.id, at: now },
+        ...(shouldLock ? [{ id: randomUUID(), action: "orderLocked", newValue: lockReason, by: req.authUser?.name ?? "Satışçı", userId: req.authUser?.id, at: now }] : []),
+      ],
     };
     db.orderBoard.push(order);
     if (!isTest) await notifyUsers(db, order, db.authUsers.filter((user) => orderWorkflowRole(user) === "warehouse" || hasPermission(user, "orders.prepare")), "order_created", isLoanReturn ? "Yeni borç iadesi" : "Yeni sipariş", `${req.authUser?.name || "Satış"} tarafından oluşturuldu · ${order.number} · ${order.customerName}${isLoanReturn ? " · Borç iadesi" : ""}`, req.authUser);
     await writeDb(db);
     return send(res, 201, { data: order });
+  }
+
+  if (req.method === "POST" && id && parts[2] === "append-items") {
+    const order = db.orderBoard.find((item) => String(item.id) === id);
+    if (!order) return notFound(res);
+    const isCreator = String(order.createdByUserId || "") === String(req.authUser?.id || "")
+      || (!order.createdByUserId && normalizeSalesRepresentativeName(order.createdBy || "") === normalizeSalesRepresentativeName(req.authUser?.name || ""));
+    if (workflowRole !== "owner" && !isCreator && !hasPermission(req.authUser, "orders.create") && !hasPermission(req.authUser, "orders.edit")) {
+      return send(res, 403, { error: "Bu siparişe ürün ekleme yetkiniz yok." });
+    }
+    if (!["new", "preparing", "ready"].includes(order.status)) return send(res, 409, { error: "Yalnız Yeni, Hazırlanıyor veya Hazır aşamasındaki siparişlerin içine ürün eklenebilir." });
+    if (order.archivedAt || order.mergedIntoOrderId) return send(res, 409, { error: "Arşivdeki veya birleştirilmiş siparişe ürün eklenemez." });
+    const body = await parseBody(req);
+    const incomingItems = Array.isArray(body.items) ? body.items : [];
+    if (!incomingItems.length || incomingItems.some((item) => !isOrderItemValid(item))) {
+      return send(res, 400, { error: "Eklenecek bütün ürünlerde miktar yazılmalıdır." });
+    }
+    const now = new Date().toISOString();
+    const actor = req.authUser?.name ?? "Satışçı";
+    const normalizedIncoming = incomingItems.map((item) => ({
+      ...item,
+      ...normalizeOrderCutAllowance({ ...item, cutAllowanceApplied: false, cutPieceCount: 0, cutAllowancePerPiece: 0 }),
+      preparedQuantity: null,
+      isExtraAddition: true,
+      addedAt: now,
+      addedBy: actor,
+    }));
+    const mergeSameProducts = body.mergeSameProducts !== false;
+    const appendIntoList = (existingList, toAdd) => {
+      const nextList = structuredClone(existingList || []);
+      if (!mergeSameProducts) return [...nextList, ...structuredClone(toAdd)];
+      for (const item of toAdd) {
+        const identity = item.productId != null
+          ? `id:${item.productId}`
+          : `name:${String(item.productCode || "").trim().toLocaleUpperCase("tr")}|${String(item.productName || "").trim().toLocaleUpperCase("tr")}`;
+        const unitKey = String(item.unit || "mt").trim().toLowerCase();
+        const match = nextList.find((candidate) => {
+          const candId = candidate.productId != null
+            ? `id:${candidate.productId}`
+            : `name:${String(candidate.productCode || "").trim().toLocaleUpperCase("tr")}|${String(candidate.productName || "").trim().toLocaleUpperCase("tr")}`;
+          return candId === identity && String(candidate.unit || "mt").trim().toLowerCase() === unitKey && !candidate.cutAllowanceApplied;
+        });
+        if (!match) {
+          nextList.push(structuredClone(item));
+        } else {
+          const sumQty = (Number(match.quantity) || 0) + (Number(item.quantity) || 0);
+          match.quantity = sumQty > 0 ? Number(sumQty.toFixed(3)) : null;
+          const sumRolls = (Number(match.orderedRollCount) || 0) + (Number(item.orderedRollCount) || 0);
+          if (sumRolls > 0) match.orderedRollCount = sumRolls;
+          match.isExtraAddition = true;
+          match.addedAt = now;
+          match.addedBy = actor;
+        }
+      }
+      return nextList;
+    };
+    const addedLabels = normalizedIncoming.map((item) => `${item.productCode || ""} ${item.productName || ""}`.trim()).filter(Boolean).join(", ");
+    if (order.status === "new") {
+      order.items = appendIntoList(order.items, normalizedIncoming);
+      order.originalItems = appendIntoList(order.originalItems || order.items, normalizedIncoming);
+      order.hasExtraAdditions = true;
+      order.lastExtraAdditionAt = now;
+      const extraNote = String(body.note || "").trim();
+      if (extraNote && !String(order.note || "").includes(extraNote)) {
+        order.note = order.note ? `${order.note} · ${extraNote}` : extraNote;
+      }
+      const extraText = String(body.text || "").trim();
+      if (extraText) {
+        order.originalText = order.originalText ? `${order.originalText}\n${extraText}` : extraText;
+      }
+      order.updatedAt = now;
+      order.audit ??= [];
+      order.audit.push({ id: randomUUID(), action: "itemsAppended", newValue: `+${normalizedIncoming.length} ürün (${addedLabels})`, by: actor, userId: req.authUser?.id, at: now });
+      if (order.approvalForm) {
+        syncOrderApprovalFormOnItemsChange(db, order, {
+          actor,
+          userId: req.authUser?.id,
+          now,
+          reason: `Ek ürün eklendi: ${addedLabels}`,
+          submitForApproval: body.submitRevisedForm !== false,
+        });
+      }
+    } else {
+      const child = createChangeCardInNew(db, order, {
+        items: normalizedIncoming,
+        summary: `EK ÜRÜN: ${addedLabels}`,
+        added: normalizedIncoming.map((item) => `${item.productCode || ""} ${item.productName || ""}`.trim()),
+        reason: "Sonradan ek ürün eklendi",
+        actor,
+        userId: req.authUser?.id,
+        now,
+        isExtra: true,
+      });
+      order.audit ??= [];
+      order.audit.push({ id: randomUUID(), action: "changeCardCreatedForExtra", newValue: `${child.number} · ${addedLabels}`, by: actor, userId: req.authUser?.id, at: now });
+      if (order.approvalForm) {
+        const activeForm = order.approvalForm.exportDocuments?.proforma || order.approvalForm;
+        if (activeForm?.status === "approved") {
+          syncOrderApprovalFormOnItemsChange(db, order, {
+            actor,
+            userId: req.authUser?.id,
+            now,
+            reason: `Ek ürün eklendi (${child.number}): ${addedLabels}`,
+            submitForApproval: false,
+          });
+        }
+      }
+    }
+    if (!order.isTest) {
+      await notifyUsers(
+        db,
+        order,
+        db.authUsers.filter((user) => orderWorkflowRole(user) === "warehouse" || hasPermission(user, "orders.prepare")),
+        "order_edited",
+        order.status === "new" ? "Mevcut siparişe EK ÜRÜN eklendi" : "Yeni sütuna EK ÜRÜN kartı düştü",
+        `${actor} · ${order.number} · ${order.customerName} · Eklenen: ${addedLabels}`,
+        req.authUser,
+      );
+    }
+    await writeDb(db);
+    return send(res, 200, { data: orderWithPresence(order, req.authUser) });
   }
 
   if (req.method === "POST" && id && parts[2] === "presence") {
@@ -7160,7 +8299,7 @@ async function handleOrderBoard(req, res, url, parts) {
   if (id && !["GET", "HEAD"].includes(req.method)) {
     const lockedOrder = db.orderBoard.find((item) => String(item.id) === id);
     const readOnlyPreview = isReadOnlyApprovalPreview(req.method, parts[2], parts[3]);
-    const lockExempt = readOnlyPreview || parts[2] === "lock" || parts[2] === "presence" || (parts[2] === "approval-form" && parts[3] === "presence");
+    const lockExempt = readOnlyPreview || parts[2] === "lock" || parts[2] === "presence" || parts[2] === "append-items" || (parts[2] === "approval-form" && parts[3] === "presence");
     const allowSeparateMergedForm = Boolean(lockedOrder?.keepSeparateFormOnMerge && !lockedOrder?.mergeUndoneAt && parts[2] === "approval-form");
     if (lockedOrder?.archivedAt && parts[2] !== "unarchive" && !readOnlyPreview) return send(res, 409, { error: "Bu sipariş arşivde. İşlem yapmak için önce aktife alın." });
     if (lockedOrder?.lockedAt && !lockExempt) return send(res, 423, { error: `Bu sipariş ${lockedOrder.lockedBy || "bir kullanıcı"} tarafından kilitlendi. İşlem yapmak için önce kilidi açın.` });
@@ -7579,7 +8718,7 @@ async function handleOrderBoard(req, res, url, parts) {
     const assignedName = normalizeSalesRepresentativeName(targetForm.salesRepresentative || "");
     const ownsOrder = String(order.createdByUserId || "") === actorId || (!order.createdByUserId && normalizeSalesRepresentativeName(order.createdBy || "") === actorName);
     const isAssignedRepresentative = assignedUserId === actorId || Boolean(assignedName && actorName && assignedName === actorName);
-    const canRejectOwnOrder = (workflowRole === "sales" || hasPermission(req.authUser, "orders.approve")) && (ownsOrder || isAssignedRepresentative);
+    const canRejectOwnOrder = hasPermission(req.authUser, "orders.approve") && (ownsOrder || isAssignedRepresentative);
     const canManageExportForm = canManageAssignedExportForm(req.authUser, order, targetForm);
     const isApprovedForm = targetForm.status === "approved";
     const canRejectApproved = workflowRole === "owner" || hasPermission(req.authUser, "order_forms.reject_approved") || canManageExportForm;
@@ -7604,6 +8743,17 @@ async function handleOrderBoard(req, res, url, parts) {
       order.approvalForm.exportDocuments = exportDocuments;
     }
     order.approvalForm.revisions = appendApprovalFormRevision(approvalRevisions, order.approvalForm, { at: now, by: actor, reason });
+    if (documentType === "proforma" && order.exportPackingRequired) {
+      order.exportPackingRequired = false;
+      delete order.exportPackingStatus;
+      const allPrepared = (order.items || []).length > 0 && (order.items || []).every((item) => Number(item.preparedQuantity) > 0);
+      if (order.status === "preparing" && allPrepared) {
+        order.status = "ready";
+        order.readyAt ||= now;
+      }
+      order.history ??= [];
+      order.history.push({ status: order.status || "preparing", at: now, by: actor, reason: `Proforma reddedildiği için palet hazırlama modundan çıkıldı: ${reason}` });
+    }
     order.audit ??= [];
     order.audit.push({ id: randomUUID(), action: "approvalFormRejected", newValue: reason, by: actor, userId: req.authUser?.id, at: now });
     order.updatedAt = now;
@@ -7677,6 +8827,11 @@ async function handleOrderBoard(req, res, url, parts) {
       : {};
     const previousForm = approvalDocuments[documentType]
       || (approvalRoot?.documentType === documentType ? approvalRoot : null);
+    if (body.status === "approved" && previousForm && workflowRole !== "owner" && !hasPermission(req.authUser, "order_forms.edit") && (hasPermission(req.authUser, "order_forms.approve") || hasPermission(req.authUser, "orders.approve"))) {
+      const { approvalNote, expectedUpdatedAt } = body;
+      for (const key of Object.keys(body)) delete body[key];
+      Object.assign(body, structuredClone(previousForm), { documentType, status: "approved", approvalNote, expectedUpdatedAt });
+    }
     if (documentType !== "domestic" && previousForm && body.expectedUpdatedAt !== previousForm.updatedAt) {
       return send(res, 409, { error: "Belge değişmiş veya eski bir ekran açık. Belgeyi kapatıp tekrar açın; mevcut kayıt değiştirilmedi." });
     }
@@ -7687,7 +8842,9 @@ async function handleOrderBoard(req, res, url, parts) {
     });
     const canReviseExistingExportDocument = documentType !== "domestic" && Boolean(previousForm);
     const canPrepareExportPacking = body.status !== "approved" && order.exportPackingRequired && documentType === "packing_list" && (workflowRole === "owner" || workflowRole === "warehouse" || hasPermission(req.authUser, "orders.prepare"));
-    if (!canSell && !canPrepareExportPacking && !(workflowRole === "sales" && previousForm?.status === "rejected")) return send(res, 403, { error: "Sifariş təsdiq formasını yalnız satış əməkdaşı hazırlaya bilər." });
+    const canApproveExistingForm = body.status === "approved" && Boolean(previousForm) && hasPermission(req.authUser, "order_forms.approve");
+    const canAttemptOwnApproval = body.status === "approved" && Boolean(previousForm) && hasPermission(req.authUser, "orders.approve");
+    if (!canSell && !canPrepareExportPacking && !canApproveExistingForm && !canAttemptOwnApproval && !(workflowRole === "sales" && previousForm?.status === "rejected")) return send(res, 403, { error: "Sifariş təsdiq formasını yalnız satış əməkdaşı hazırlaya bilər." });
     if (!["ready", "delivered"].includes(order.status) && !(order.status === "fulfilled" && order.keepSeparateFormOnMerge) && !order.isTest && !canReviseExistingExportDocument && !(order.exportPackingRequired && ["commercial_invoice", "packing_list"].includes(documentType))) {
       return send(res, 409, { error: "Təsdiq formu yalnız hazır sifariş üçün yaradıla bilər." });
     }
@@ -7702,13 +8859,13 @@ async function handleOrderBoard(req, res, url, parts) {
     const approvalNote = String(body.approvalNote || "").trim().slice(0, 500);
     const requiresProxyApprovalNote = body.status === "approved" && Boolean(assignedName) && !isAssignedRepresentative;
     if (requiresProxyApprovalNote && !approvalNote) return send(res, 400, { error: "Başka satış temsilcisi adına onay için not zorunludur." });
-    const canApproveOwnOrder = body.status === "approved" && (workflowRole === "sales" || hasPermission(req.authUser, "orders.approve")) && (ownsOrder || isAssignedRepresentative);
+    const canApproveOwnOrder = body.status === "approved" && hasPermission(req.authUser, "orders.approve") && (ownsOrder || isAssignedRepresentative);
     const canEditRejectedOwn = previousForm?.status === "rejected" && workflowRole === "sales" && (ownsOrder || isAssignedRepresentative);
     if (workflowRole !== "owner" && !canPrepareExportPacking && !canApproveOwnOrder && !canEditRejectedOwn && !canManageExportForm && !hasPermission(req.authUser, body.status === "approved" ? "order_forms.approve" : "order_forms.edit")) {
       return send(res, 403, { error: body.status === "approved" ? "Sifariş formasını təsdiqləmək icazəniz yoxdur." : "Sifariş formasını dəyişmək icazəniz yoxdur." });
     }
     if (body.status === "approved" && workflowRole !== "owner") {
-      if (!isAssignedRepresentative && !canApproveOwnOrder && !canManageExportForm) return send(res, 403, { error: "Bu formanı yalnız siparişi oluşturan, təyin edilmiş satış nümayəndəsi və ya şirkət sahibi təsdiqləyə bilər." });
+      if (!isAssignedRepresentative && !canApproveOwnOrder && !canManageExportForm && !canApproveExistingForm) return send(res, 403, { error: "Bu formanı yalnız siparişi oluşturan, təyin edilmiş satış nümayəndəsi və ya şirkət sahibi təsdiqləyə bilər." });
     }
     const sourceItems = Array.isArray(order.items) ? order.items : [];
     const lines = Array.isArray(body.lines) ? body.lines : [];
@@ -7739,7 +8896,7 @@ async function handleOrderBoard(req, res, url, parts) {
         ? rawInnerUnit
         : (innerQuantity > 0 ? (unit === "BOX" ? "PCS" : (unit === "BUCKET" ? "KG" : undefined)) : undefined);
       const priceBasis = innerQuantity > 0 && (line.priceBasis === "CONTENT" || line.priceBasis === "PCS") ? "CONTENT" : (innerQuantity > 0 ? "PACKAGE" : undefined);
-      return { ...(isCustomOrderSource ? { sourceItemRef: { index: sourceIndexes[index], code: source.productCode || "", name: source.productName || "" } } : {}), productId: (!source || isCustomOrderSource) ? null : (source.productId ?? null), productCode: String(isCustomOrderSource ? (line.productCode || "") : source ? (source.productCode || line.productCode || "") : (line.productCode || "")).trim().slice(0, 80), productName: String(isCustomOrderSource ? (line.productName || "") : source ? (source.productName || line.productName || "") : (line.productName || "")).trim().slice(0, 240), quantity: !source ? Number(line.quantity) : (Number(source.preparedQuantity ?? source.quantity ?? (isCustomOrderSource ? line.quantity : 0)) || 0), rollCount: Math.max(0, Math.trunc(Number(line.rollCount) || 0)) > 0 ? Math.max(0, Math.trunc(Number(line.rollCount) || 0)) : ((!source || isCustomOrderSource) ? (unit === "ROLL" ? (Number(source?.preparedQuantity ?? source?.quantity ?? line.quantity) || 0) : 0) : (Number(source.preparedRollCount) > 0 ? Number(source.preparedRollCount) : (Number(source.orderedRollCount) || 0))), width: Number(line.width || 1.42), unitPrice: Number(line.unitPrice), discountRate: Number(line.discountRate), vatRate: isExportDocument ? 0 : Number(line.vatRate), unit, unitsPerBox: unit === "BOX" && innerQuantity > 0 ? innerQuantity : undefined, innerQuantity: innerQuantity > 0 ? innerQuantity : undefined, innerUnit, priceBasis, manual, packageCount: Math.max(0, Math.trunc(Number(line.packageCount) || 0)), netWeight: Math.max(0, Number(line.netWeight) || 0), grossWeight: Math.max(0, Number(line.grossWeight) || 0), hsCode: String(line.hsCode || ((!isCustomOrderSource && source) ? "392043100000" : "")).trim().slice(0, 40), countryOfOrigin: String(line.countryOfOrigin || body.countryOfOrigin || "").trim().slice(0, 160) };
+      return { ...(isCustomOrderSource ? { sourceItemRef: { index: sourceIndexes[index], code: source.productCode || "", name: source.productName || "" } } : {}), productId: (!source || isCustomOrderSource) ? null : (source.productId ?? null), productCode: String(isCustomOrderSource ? (line.productCode || "") : source ? (source.productCode || line.productCode || "") : (line.productCode || "")).trim().slice(0, 80), productName: String(isCustomOrderSource ? (line.productName || "") : source ? (source.productName || line.productName || "") : (line.productName || "")).trim().slice(0, 240), quantity: !source ? Number(line.quantity) : (Number(source.preparedQuantity ?? source.quantity ?? (isCustomOrderSource ? line.quantity : 0)) || 0), rollCount: Math.max(0, Math.trunc(Number(line.rollCount) || 0)) > 0 ? Math.max(0, Math.trunc(Number(line.rollCount) || 0)) : ((!source || isCustomOrderSource) ? (unit === "ROLL" ? (Number(source?.preparedQuantity ?? source?.quantity ?? line.quantity) || 0) : 0) : (Number(source.preparedRollCount) > 0 ? Number(source.preparedRollCount) : (Number(source.orderedRollCount) || 0))), width: Number(line.width || 1.42), unitPrice: Number(line.unitPrice), discountRate: Number(line.discountRate), vatRate: Number(line.vatRate) || 0, unit, unitsPerBox: unit === "BOX" && innerQuantity > 0 ? innerQuantity : undefined, innerQuantity: innerQuantity > 0 ? innerQuantity : undefined, innerUnit, priceBasis, manual, packageCount: Math.max(0, Math.trunc(Number(line.packageCount) || 0)), netWeight: Math.max(0, Number(line.netWeight) || 0), grossWeight: Math.max(0, Number(line.grossWeight) || 0), hsCode: String(line.hsCode || ((!isCustomOrderSource && source) ? "392043100000" : "")).trim().slice(0, 40), countryOfOrigin: String(line.countryOfOrigin || body.countryOfOrigin || "").trim().slice(0, 160) };
     });
     const requestedCurrency = ["TRY", "USD", "EUR"].includes(String(body.currency)) ? String(body.currency) : "USD";
     const exchangeRate = isExportDocument ? 1 : Number(body.exchangeRate);
@@ -7751,11 +8908,11 @@ async function handleOrderBoard(req, res, url, parts) {
     const currency = isExportDocument && requestedCurrency === "TRY" ? "USD" : requestedCurrency;
     const priceSource = body.priceSource === "ANTREPO_TRANSIT" ? "ANTREPO_TRANSIT" : "DEPO";
     const priceFactor = Number(body.priceFactor) === 0.5 ? 0.5 : 1;
-    const preservedFormDate = previousForm?.date || body.date || now.slice(0, 10);
+    const isSubmittedForApproval = body.submitForApproval === true;
+    const preservedFormDate = isSubmittedForApproval ? now.slice(0, 10) : (previousForm?.date || body.date || now.slice(0, 10));
     const nextDocumentNumber = isExportDocument
       ? exportApprovalDocumentNumber(documentType, order.number)
       : String(body.number || documentNumberFromSource("SOF", order.number)).trim().slice(0, 60);
-    const isSubmittedForApproval = body.submitForApproval === true;
     const nextForm = { exchangeRateDate: documentType === "domestic" && /^\d{4}-\d{2}-\d{2}$/.test(String(body.exchangeRateDate || "")) ? body.exchangeRateDate : undefined, number: nextDocumentNumber, documentType, proformaNumber: String(body.proformaNumber || documentNumberFromSource("PRF", order.number)).trim().slice(0, 60), invoiceNumber: String(body.invoiceNumber || "").trim().slice(0, 80), date: String(preservedFormDate).slice(0, 10), revisionDate: String(body.revisionDate || body.date || now.slice(0, 16)).slice(0, 16), salesRepresentative: normalizeSalesRepresentativeName(body.salesRepresentative).slice(0, 160), salesRepresentativeUserId: String(body.salesRepresentativeUserId || "").trim().slice(0, 160), currency, exchangeRate, priceSource, priceFactor, vatIncluded: body.vatIncluded === true, lines: normalizedLines, overallDiscountRate, extraCharge, extraChargeLabel: String(body.extraChargeLabel || "Əlavə xərc").trim().slice(0, 100), paymentTerms: String(body.paymentTerms || "").trim().slice(0, 1000), deliveryTerms: String(body.deliveryTerms || "").trim().slice(0, 1000), note: String(body.note || "").trim().slice(0, 2000), customerName: String(body.customerName || order.customerName).trim().slice(0, 200), customerContact: String(body.customerContact || "").trim().slice(0, 160), customerAddress: String(body.customerAddress || "").trim().slice(0, 500), customerPhone: String(body.customerPhone || "").trim().slice(0, 80), customerEmail: String(body.customerEmail || "").trim().slice(0, 200), customerTaxOffice: String(body.customerTaxOffice || "").trim().slice(0, 120), customerTaxNumber: String(body.customerTaxNumber || "").trim().slice(0, 40), packageType: String(body.packageType || "").trim().slice(0, 160), productDescription: String(body.productDescription || "").trim().slice(0, 300), incoterm: String(body.incoterm || "").trim().slice(0, 200), shipmentPort: String(body.shipmentPort || "").trim().slice(0, 160), destination: String(body.destination || "").trim().slice(0, 300), countryOfOrigin: String(body.countryOfOrigin || "").trim().slice(0, 160), bankName: String(body.bankName || "").trim().slice(0, 200), swiftCode: String(body.swiftCode || "").trim().slice(0, 40), iban: String(body.iban || "").trim().slice(0, 80), buyerOrderNumber: String(body.buyerOrderNumber || "").trim().slice(0, 100), transportMode: String(body.transportMode || "ROAD").trim().slice(0, 40), vehicleContainerNumber: String(body.vehicleContainerNumber || "").trim().slice(0, 100), transportDocumentNumber: String(body.transportDocumentNumber || "").trim().slice(0, 100), loadingPlace: String(body.loadingPlace || "Istanbul / Türkiye").trim().slice(0, 160), marksAndNumbers: String(body.marksAndNumbers || "").trim().slice(0, 500), freightAmount: Math.max(0, Number(body.freightAmount) || 0), insuranceAmount: Math.max(0, Number(body.insuranceAmount) || 0), exporterDeclaration: String(body.exporterDeclaration || "").trim().slice(0, 1000), preparedAt: previousForm?.preparedAt || previousForm?.updatedAt || now, preparedBy: previousForm?.preparedBy || previousForm?.updatedBy || actor, preparedByUserId: previousForm ? previousForm.preparedByUserId : actorId, status: body.status === "approved" ? "approved" : "draft", submittedForApproval: isSubmittedForApproval ? true : (body.status === "approved" ? false : (body.submitForApproval === false ? false : Boolean(previousForm?.submittedForApproval))), submittedAt: isSubmittedForApproval ? now : previousForm?.submittedAt, submittedBy: isSubmittedForApproval ? actor : previousForm?.submittedBy, ...(body.status === "approved" ? { approvedAt: now, approvedBy: actor } : {}), updatedAt: now, updatedBy: actor, ...(previousArchive ? { archive: previousArchive } : {}) };
     delete nextForm.priceFactor;
     if (["commercial_invoice", "packing_list"].includes(documentType)) {
@@ -7954,7 +9111,7 @@ async function handleOrderBoard(req, res, url, parts) {
     const archiveAssignedId = String(order.approvalForm.salesRepresentativeUserId || "");
     const archiveAssignedName = normalizeSalesRepresentativeName(order.approvalForm.salesRepresentative || "");
     const archiveIsAssignedRepresentative = archiveAssignedId === archiveActorId || Boolean(archiveAssignedName && archiveAssignedName === archiveActorName);
-    const mayArchiveOwnApproval = archiveIsApproved && (workflowRole === "sales" || hasPermission(req.authUser, "orders.approve")) && (archiveOwnsOrder || archiveIsAssignedRepresentative);
+    const mayArchiveOwnApproval = archiveIsApproved && hasPermission(req.authUser, "orders.approve") && (archiveOwnsOrder || archiveIsAssignedRepresentative);
     const mayPreparePackingArchive = !archiveIsApproved && order.exportPackingRequired && order.approvalForm.documentType === "packing_list" && (workflowRole === "warehouse" || hasPermission(req.authUser, "orders.prepare"));
     const mayArchive = workflowRole === "owner" || mayArchiveOwnApproval || mayPreparePackingArchive || canManageAssignedExportForm(req.authUser, order) || hasPermission(req.authUser, archiveIsApproved ? "order_forms.approve" : "order_forms.edit");
     if (!mayArchive) return send(res, 403, { error: "Sifariş təsdiq formasını arxivləmək üçün icazəniz yoxdur." });
@@ -7971,6 +9128,9 @@ async function handleOrderBoard(req, res, url, parts) {
     if ((!isExport && !salesRepresentative) || !customerFolderName) return send(res, 409, { error: "Müşterinin arşiv klasörü bilgileri tamamlanmalıdır." });
 
     const body = await parseBody(req, 8_000_000);
+    if (!isExport && body.expectedUpdatedAt && String(body.expectedUpdatedAt) !== String(order.approvalForm.updatedAt || "")) {
+      return send(res, 409, { error: "Form başka bir kullanıcı tarafından değiştirildi. Güncel formu açıp tekrar deneyin." });
+    }
     let pdf, pdfFingerprint;
     try {
       if (isExport) {
@@ -8107,6 +9267,68 @@ async function handleOrderBoard(req, res, url, parts) {
     }
   }
 
+  if (req.method === "POST" && id && parts[2] === "approval-form" && parts[3] === "backup-proforma") {
+    const order = db.orderBoard.find((item) => String(item.id) === id);
+    if (!order) return notFound(res);
+    if (!order.approvalForm || order.isLoanReturn) return send(res, 404, { error: "Sipariş formu bulunamadı." });
+    const proforma = order.approvalForm.exportDocuments?.proforma
+      || (order.approvalForm.documentType === "proforma" ? order.approvalForm : null);
+    if (!proforma) return send(res, 404, { error: "Proforma belgesi bulunamadı." });
+    const canManageExportForm = canManageAssignedExportForm(req.authUser, order, proforma);
+    const canEdit = workflowRole === "owner" || hasPermission(req.authUser, "order_forms.edit") || canSell || canManageExportForm;
+    if (!canEdit) return send(res, 403, { error: "Yedek Proforma oluşturma yetkiniz yok." });
+    const body = await parseBody(req, 2_000_000);
+    const backupLines = Array.isArray(body.backupLines) ? body.backupLines : [];
+    const manualLines = Array.isArray(body.manualLines) ? body.manualLines : [];
+    const manualUnits = new Set(["M", "ROLL", "BOX", "BUCKET", "PCS", "KG", "LT", "ML", "GR", "SET", "PALLET", "BAG", "CRATE", "BUNDLE"]);
+    if (manualLines.length > 100 || manualLines.some((line) => {
+      const quantity = Number(line?.quantity);
+      const price = Number(line?.unitPrice);
+      const innerQuantity = Number(line?.innerQuantity || 0);
+      return !String(line?.productName || "").trim() || !Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(price) || price < 0 || !manualUnits.has(line?.unit) || !Number.isFinite(innerQuantity) || innerQuantity < 0 || (innerQuantity > 0 && !manualUnits.has(line?.innerUnit));
+    })) return send(res, 400, { error: "Manuel ürün adı, miktarı, fiyatı veya birimi geçersiz." });
+    const normalizedManualLines = manualLines.map((line) => {
+      const innerQuantity = Number(line.innerQuantity) || 0;
+      return {
+        productId: null, productCode: String(line.productCode || "").trim().slice(0, 80), productName: String(line.productName).trim().slice(0, 240),
+        quantity: Number(line.quantity), rollCount: line.unit === "ROLL" ? Number(line.quantity) : 0, width: 1,
+        unitPrice: Number(line.unitPrice), discountRate: 0, vatRate: 0, unit: line.unit, manual: true, backupManual: true,
+        ...(innerQuantity > 0 ? { innerQuantity, innerUnit: line.innerUnit, priceBasis: line.priceBasis === "CONTENT" ? "CONTENT" : "PACKAGE", ...(line.unit === "BOX" ? { unitsPerBox: innerQuantity } : {}) } : {}),
+        hsCode: String(line.hsCode || "").trim().slice(0, 40),
+      };
+    });
+    const now = new Date().toISOString();
+    const actor = req.authUser?.name || "Satış";
+    const { exportDocuments: _ed, revisions: _rev, archive: _arch, ...baseSnapshot } = structuredClone(proforma);
+    const backupSnapshot = {
+      ...baseSnapshot,
+      documentType: "proforma",
+      status: "draft",
+      updatedAt: now,
+      updatedBy: actor,
+      lines: [...(baseSnapshot.lines || []).map((line, index) => {
+        const override = backupLines[index];
+        const nextPrice = Number(override?.unitPrice);
+        return Number.isFinite(nextPrice) && nextPrice >= 0 ? { ...line, unitPrice: nextPrice } : line;
+      }), ...normalizedManualLines],
+    };
+    const revisionId = randomUUID();
+    order.approvalForm.revisions ??= [];
+    order.approvalForm.revisions.unshift({
+      id: revisionId,
+      documentType: "proforma",
+      status: "draft",
+      isBackup: true,
+      createdAt: now,
+      createdBy: actor,
+      reason: "Yedek Proforma",
+      form: backupSnapshot,
+    });
+    order.updatedAt = now;
+    await writeDb(db);
+    return send(res, 201, { data: { order: orderWithPresence(order, req.authUser), revisionId, updatedAt: now } });
+  }
+
   if (req.method === "POST" && id && parts[2] === "approval-form" && parts[3] === "preview-pdf") {
     const order = db.orderBoard.find((item) => String(item.id) === id);
     if (!order) return notFound(res);
@@ -8125,8 +9347,21 @@ async function handleOrderBoard(req, res, url, parts) {
     let pdf;
     try {
       if (isExportApprovalDocument(order.approvalForm)) {
-        const document = selectExportDocument(order, body);
-        ({ pdf } = await authoritativeExportPdf(order, document, db));
+        const revisionMatch = body.expectedUpdatedAt
+          ? (order.approvalForm.revisions || []).find((rev) => rev.form?.documentType === (body.documentType || "proforma") && rev.form?.updatedAt === body.expectedUpdatedAt)
+          : null;
+        const selectedDoc = revisionMatch?.form || selectExportDocument(order, body);
+        let targetDoc = selectedDoc;
+        if (Array.isArray(body.backupLines) && selectedDoc?.documentType === "proforma") {
+          targetDoc = structuredClone(selectedDoc);
+          targetDoc.lines = (targetDoc.lines || []).map((line, index) => {
+            const override = body.backupLines[index];
+            const nextPrice = Number(override?.unitPrice);
+            return Number.isFinite(nextPrice) && nextPrice >= 0 ? { ...line, unitPrice: nextPrice } : line;
+          });
+          targetDoc.updatedAt = `${targetDoc.updatedAt || ""}-backup-${Date.now()}`;
+        }
+        ({ pdf } = await authoritativeExportPdf(order, targetDoc, db));
       } else {
         pdf = await renderOrderApprovalPdf(body.html);
         if (!body.historical) void saveCurrentOrderPdfCache(order, pdf);
@@ -8288,10 +9523,15 @@ async function handleOrderBoard(req, res, url, parts) {
   }
 
   if (req.method === "PATCH" && id && parts[2] === "prepared-correction") {
-    if (workflowRole !== "owner") return send(res, 403, { error: "Hazır ürün bilgisini yalnız şirket sahibi düzeltebilir." });
     const order = db.orderBoard.find((item) => String(item.id) === id);
     if (!order) return notFound(res);
     if (!["ready", "delivered"].includes(order.status)) return send(res, 409, { error: "Doğrudan düzeltme yalnız hazır veya teslim edilmiş siparişlerde yapılabilir." });
+    const activeForm = order.approvalForm?.exportDocuments?.proforma || order.approvalForm;
+    const isFormUnapprovedOrRejected = !activeForm || activeForm.status === "rejected" || (activeForm.status === "draft" && !activeForm.submittedForApproval);
+    const canCorrectReadyWhenFormEditable = order.status === "ready" && isFormUnapprovedOrRejected && (workflowRole === "owner" || hasPermission(req.authUser, "orders.edit") || hasPermission(req.authUser, "orders.prepare"));
+    if (workflowRole !== "owner" && !canCorrectReadyWhenFormEditable) {
+      return send(res, 403, { error: "Sipariş formu onaylıyken veya onay beklerken hazır ürün bilgisini yalnız şirket sahibi düzeltebilir. Önce sipariş formunu reddedin." });
+    }
     const body = await parseBody(req);
     const correctionReason = String(body.reason || "").trim().slice(0, 300);
     if (!correctionReason) return send(res, 400, { error: "Düzenleme nedeni zorunludur." });
@@ -8370,6 +9610,15 @@ async function handleOrderBoard(req, res, url, parts) {
     }
     order.items = nextItems;
     order.updatedAt = now;
+    if (order.approvalForm && isFormUnapprovedOrRejected) {
+      syncOrderApprovalFormOnItemsChange(db, order, {
+        actor,
+        userId: req.authUser?.id,
+        now,
+        reason: `Hazır ürün miktarı güncellendi: ${correctionReason}`,
+        submitForApproval: false,
+      });
+    }
     order.audit ??= [];
     order.audit.push({
       id: randomUUID(), action: "preparedCorrection", oldValue: "", newValue: changes.join(" · "),
@@ -8647,15 +9896,118 @@ async function handleOrderBoard(req, res, url, parts) {
     return send(res, 200, { data: { order: orderWithPresence(order, req.authUser), batch: orderWithPresence(batch, req.authUser) } });
   }
 
+  if (req.method === "POST" && id && parts[2] === "split-ready") {
+    const canSplitReady = workflowRole === "owner"
+      || hasPermission(req.authUser, "orders.merge_ready")
+      || hasPermission(req.authUser, "orders.edit")
+      || hasPermission(req.authUser, "orders.create");
+    if (!canSplitReady) return send(res, 403, { error: "Siparişi bölme yetkiniz yok." });
+    const order = db.orderBoard.find((item) => String(item.id) === id);
+    if (!order) return notFound(res);
+    if (order.isDeferredDelivery) return send(res, 409, { error: "Bekleyen satış teslimatlarını Teslimat Bekleyenler ekranından ayırın." });
+    if (order.status !== "ready" || order.lockedAt || order.archivedAt || order.mergedIntoOrderId) {
+      return send(res, 409, { error: "Yalnız kilitsiz ve aktif Hazır aşamasındaki siparişler bölünebilir." });
+    }
+    const body = await parseBody(req);
+    const requested = Array.isArray(body.items) ? body.items : [];
+    const selected = [];
+    const remaining = [];
+    for (const [index, item] of (order.items || []).entries()) {
+      const request = requested.find((entry) => Number(entry.itemIndex) === index);
+      const availableQuantity = Math.max(0, Number(item.preparedQuantity ?? item.quantity) || 0);
+      const availableRolls = Math.max(0, Math.trunc(Number(item.preparedRollCount ?? item.orderedRollCount) || 0));
+      const quantity = request ? Math.max(0, Number(request.quantity) || 0) : 0;
+      const rollCount = request ? Math.max(0, Math.trunc(Number(request.rollCount) || 0)) : 0;
+      if (quantity > availableQuantity + 0.000001 || rollCount > availableRolls) {
+        return send(res, 400, { error: `${item.productName}: ayrılan miktar mevcut miktarı aşamaz.` });
+      }
+      if (quantity > 0 || rollCount > 0) {
+        selected.push({
+          ...structuredClone(item),
+          quantity: quantity > 0 ? quantity : null,
+          orderedRollCount: rollCount > 0 ? rollCount : undefined,
+          preparedQuantity: quantity > 0 ? quantity : null,
+          preparedRollCount: rollCount > 0 ? rollCount : 0,
+        });
+      }
+      const quantityLeft = Number((availableQuantity - quantity).toFixed(3));
+      const rollsLeft = Math.max(0, availableRolls - rollCount);
+      if (quantityLeft > 0.000001 || rollsLeft > 0) {
+        remaining.push({
+          ...structuredClone(item),
+          quantity: quantityLeft > 0 ? quantityLeft : null,
+          orderedRollCount: rollsLeft > 0 ? rollsLeft : undefined,
+          preparedQuantity: quantityLeft > 0 ? quantityLeft : null,
+          preparedRollCount: rollsLeft,
+          cutAllowanceApplied: false,
+          cutPieceCount: 0,
+          cutAllowancePerPiece: 0,
+          cutAllowanceMeters: 0,
+          stockConsumptionQuantity: quantityLeft,
+        });
+      }
+    }
+    if (!selected.length) return send(res, 400, { error: "Yeni siparişe ayrılacak en az bir ürün veya miktar seçin." });
+    if (!remaining.length) return send(res, 400, { error: "Siparişin tamamı seçildi. En az bir ürün veya miktar mevcut siparişte kalmalıdır." });
+    const now = new Date().toISOString();
+    const actor = req.authUser?.name || "Kullanıcı";
+    const businessDate = activeOrderDayKey(db);
+    const splitNumber = nextOrderNumber(db, businessDate);
+    const splitAudit = { id: randomUUID(), action: "orderSplit", oldValue: order.number, newValue: splitNumber, by: actor, userId: req.authUser?.id, at: now };
+    const splitOrder = {
+      id: randomUUID(),
+      number: splitNumber,
+      customerName: order.customerName,
+      note: order.note || "",
+      businessDate,
+      status: "ready",
+      isTest: Boolean(order.isTest),
+      isLoanReturn: Boolean(order.isLoanReturn),
+      isExport: Boolean(order.isExport),
+      splitFromOrderId: order.id,
+      splitFromOrderNumber: order.number,
+      items: selected,
+      originalItems: structuredClone(selected),
+      createdBy: order.createdBy,
+      createdByUserId: order.createdByUserId || null,
+      preparedBy: order.preparedBy || actor,
+      createdAt: now,
+      updatedAt: now,
+      readyAt: order.readyAt || now,
+      history: [{ status: "ready", at: now, by: actor, reason: `${order.number} siparişinden bölünerek oluşturuldu.` }],
+      audit: [splitAudit],
+    };
+    order.items = remaining;
+    order.originalItems = structuredClone(remaining);
+    if (order.despatchReady) {
+      order.despatchReady = false;
+      order.despatchNumber = "";
+      order.withoutDespatch = false;
+      delete order.despatchReadyAt;
+      delete order.despatchReadyBy;
+    }
+    order.updatedAt = now;
+    order.audit ??= [];
+    order.audit.push(splitAudit);
+    db.orderBoard.unshift(splitOrder);
+    await writeDb(db);
+    return send(res, 201, { data: { order: orderWithPresence(order, req.authUser), splitOrder: orderWithPresence(splitOrder, req.authUser) } });
+  }
+
   if (req.method === "POST" && parts[1] === "merge-ready") {
-    if (workflowRole !== "owner" && !hasPermission(req.authUser, "orders.merge_ready")) return send(res, 403, { error: "Hazır siparişleri birleştirme yetkiniz yok." });
     const body = await parseBody(req);
     const orderIds = [...new Set((Array.isArray(body.orderIds) ? body.orderIds : []).map((value) => String(value || "")).filter(Boolean))];
-    if (orderIds.length < 2) return send(res, 400, { error: "Birleştirmek için en az iki hazır sipariş seçin." });
+    if (orderIds.length < 2) return send(res, 400, { error: "Birleştirmek için en az iki sipariş seçin." });
     const selected = orderIds.map((orderId) => db.orderBoard.find((item) => String(item.id) === orderId));
     if (selected.some((order) => !order)) return send(res, 404, { error: "Seçilen siparişlerden biri bulunamadı." });
-    if (selected.some((order) => order.status !== "ready")) return send(res, 409, { error: "Yalnız Hazır aşamasındaki siparişler birleştirilebilir." });
-    if (selected.some((order) => order.lockedAt || order.archivedAt || order.mergedIntoOrderId)) return send(res, 409, { error: "Kilitli, arşivdeki veya daha önce birleştirilmiş kaynak sipariş seçilemez." });
+    const targetStatus = selected[0]?.status;
+    if (!["new", "ready"].includes(targetStatus)) return send(res, 409, { error: "Yalnız Yeni veya Hazır aşamasındaki siparişler birleştirilebilir." });
+    if (selected.some((order) => order.status !== targetStatus)) return send(res, 409, { error: "Yalnız aynı aşamadaki siparişler birleştirilebilir." });
+    const canMergeSelected = targetStatus === "new"
+      ? (workflowRole === "owner" || hasPermission(req.authUser, "orders.merge_ready") || hasPermission(req.authUser, "orders.create") || hasPermission(req.authUser, "orders.edit"))
+      : (workflowRole === "owner" || hasPermission(req.authUser, "orders.merge_ready"));
+    if (!canMergeSelected) return send(res, 403, { error: "Siparişleri birleştirme yetkiniz yok." });
+    if (selected.some((order) => order.archivedAt || order.mergedIntoOrderId || (targetStatus !== "new" && order.lockedAt))) return send(res, 409, { error: "Kilitli, arşivdeki veya daha önce birleştirilmiş kaynak sipariş seçilemez." });
     const formWarning = mergeFormWarning(selected);
     const formStrategy = String(body.formStrategy || "");
     if (formWarning && !["keep_separate", "combine_single"].includes(formStrategy)) return send(res, 409, { error: formWarning });
@@ -8683,19 +10035,63 @@ async function handleOrderBoard(req, res, url, parts) {
     const despatchSource = hasDespatch ? selected[0] : null;
     const keepSeparateForms = Boolean(formWarning && formStrategy === "keep_separate");
     const combineSingleForm = Boolean(formWarning && formStrategy === "combine_single");
+    const mergeSameProducts = Boolean(body.mergeSameProducts);
+    const combineSameOrderItems = (rawItems) => {
+      const grouped = new Map();
+      for (const item of rawItems) {
+        const identity = item.productId != null
+          ? `id:${item.productId}`
+          : `name:${String(item.productCode || "").trim().toLocaleUpperCase("tr")}|${String(item.productName || "").trim().toLocaleUpperCase("tr")}`;
+        const key = `${identity}|${String(item.unit || "mt").trim().toLowerCase()}|${item.cutAllowanceApplied ? "cut" : "std"}`;
+        const existing = grouped.get(key);
+        if (!existing) {
+          grouped.set(key, structuredClone(item));
+          continue;
+        }
+        const sumQty = (Number(existing.quantity) || 0) + (Number(item.quantity) || 0);
+        existing.quantity = sumQty > 0 ? Number(sumQty.toFixed(3)) : null;
+        const sumOrdRolls = (Number(existing.orderedRollCount) || 0) + (Number(item.orderedRollCount) || 0);
+        if (sumOrdRolls > 0) existing.orderedRollCount = sumOrdRolls;
+        const sumPrepQty = (Number(existing.preparedQuantity) || 0) + (Number(item.preparedQuantity) || 0);
+        if (existing.preparedQuantity != null || item.preparedQuantity != null) {
+          existing.preparedQuantity = Number(sumPrepQty.toFixed(3));
+        }
+        const sumPrepRolls = (Number(existing.preparedRollCount) || 0) + (Number(item.preparedRollCount) || 0);
+        if (existing.preparedRollCount != null || item.preparedRollCount != null) {
+          existing.preparedRollCount = sumPrepRolls;
+        }
+        if (existing.cutAllowanceApplied || item.cutAllowanceApplied) {
+          existing.cutPieceCount = (Number(existing.cutPieceCount) || 0) + (Number(item.cutPieceCount) || 0);
+          existing.cutAllowanceMeters = Number(((Number(existing.cutAllowanceMeters) || 0) + (Number(item.cutAllowanceMeters) || 0)).toFixed(3));
+        }
+        const notes = [...new Set([existing.lineNote, item.lineNote].map((n) => String(n || "").trim()).filter(Boolean))];
+        if (notes.length) existing.lineNote = notes.join(" · ");
+      }
+      return [...grouped.values()];
+    };
+    const rawMergedItems = selected.flatMap((order) => structuredClone(order.items || []));
+    const rawMergedOriginals = selected.flatMap((order) => structuredClone(order.originalItems || order.items || []));
+    const lockedSource = targetStatus === "new" ? selected.find((order) => order.lockedAt) : null;
     const merged = {
       id: randomUUID(),
       number: nextOrderNumber(db, businessDate),
       customerName: selected[0].customerName,
       note: selected.map((order) => order.note).filter(Boolean).join(" · "),
       businessDate,
-      status: "ready",
+      status: targetStatus,
       isTest: Boolean(selected[0].isTest),
       isLoanReturn: Boolean(selected[0].isLoanReturn),
       isExport: Boolean(selected[0].isExport),
+      ...(selected[0].deliveryMethod ? { deliveryMethod: structuredClone(selected[0].deliveryMethod) } : {}),
+      ...(lockedSource ? {
+        lockedAt: lockedSource.lockedAt,
+        lockedBy: lockedSource.lockedBy || actor,
+        lockedByUserId: lockedSource.lockedByUserId || actorId,
+        lockReason: lockedSource.lockReason || "",
+      } : {}),
       ...(keepSeparateForms ? { keepSeparateForms: true } : {}),
-      items: selected.flatMap((order) => structuredClone(order.items || [])),
-      originalItems: selected.flatMap((order) => structuredClone(order.originalItems || order.items || [])),
+      items: mergeSameProducts ? combineSameOrderItems(rawMergedItems) : rawMergedItems,
+      originalItems: mergeSameProducts ? combineSameOrderItems(rawMergedOriginals) : rawMergedOriginals,
       mergedOrderIds,
       mergedOrderNumbers,
       mergeSourceOrderIds: selected.map((order) => order.id),
@@ -8708,12 +10104,11 @@ async function handleOrderBoard(req, res, url, parts) {
       } : {}),
       createdBy: actor,
       createdByUserId: req.authUser?.id ?? null,
-      preparedBy: selected.map((order) => order.preparedBy).filter(Boolean).join(", ") || actor,
+      ...(targetStatus === "ready" ? { preparedBy: selected.map((order) => order.preparedBy).filter(Boolean).join(", ") || actor, readyAt: now } : {}),
       createdAt: now,
       updatedAt: now,
-      readyAt: now,
-      history: [{ status: "ready", at: now, by: actor }],
-      audit: [{ id: randomUUID(), action: "readyOrdersMerged", oldValue: selected.map((order) => order.number).join(", "), newValue: keepSeparateForms ? "Tek teslimat · Ayrı formlar korundu" : combineSingleForm ? "Tek teslimat · Tek formda birleştirildi" : "Tek teslimat", by: actor, userId: req.authUser?.id, at: now }],
+      history: [{ status: targetStatus, at: now, by: actor }],
+      audit: [{ id: randomUUID(), action: targetStatus === "new" ? "newOrdersMerged" : "readyOrdersMerged", oldValue: selected.map((order) => order.number).join(", "), newValue: targetStatus === "new" ? "Yeni siparişler birleştirildi" : keepSeparateForms ? "Tek teslimat · Ayrı formlar korundu" : combineSingleForm ? "Tek teslimat · Tek formda birleştirildi" : "Tek teslimat", by: actor, userId: req.authUser?.id, at: now }],
     };
 
     if (combineSingleForm) {
@@ -8784,6 +10179,26 @@ async function handleOrderBoard(req, res, url, parts) {
             countryOfOrigin: String(matchedLine?.countryOfOrigin || templateForm?.countryOfOrigin || "CHINA").trim().slice(0, 160),
           });
         }
+      }
+      if (mergeSameProducts && combinedLines.length > 1) {
+        const groupedLines = new Map();
+        for (const line of combinedLines) {
+          const identity = line.productId != null
+            ? `id:${line.productId}`
+            : `name:${String(line.productCode || "").trim().toLocaleUpperCase("tr")}|${String(line.productName || "").trim().toLocaleUpperCase("tr")}`;
+          const key = `${identity}|${line.unit}|${line.unitPrice}|${line.discountRate}|${line.vatRate}`;
+          const existing = groupedLines.get(key);
+          if (!existing) {
+            groupedLines.set(key, { ...line });
+            continue;
+          }
+          existing.quantity = Number(((Number(existing.quantity) || 0) + (Number(line.quantity) || 0)).toFixed(3));
+          existing.rollCount = (Number(existing.rollCount) || 0) + (Number(line.rollCount) || 0);
+          existing.packageCount = (Number(existing.packageCount) || 0) + (Number(line.packageCount) || 0);
+          existing.netWeight = Number(((Number(existing.netWeight) || 0) + (Number(line.netWeight) || 0)).toFixed(3));
+          existing.grossWeight = Number(((Number(existing.grossWeight) || 0) + (Number(line.grossWeight) || 0)).toFixed(3));
+        }
+        combinedLines.splice(0, combinedLines.length, ...groupedLines.values());
       }
       const mergeRejectReason = `${merged.number} birleşik sipariş formunda birleştirildi`;
       for (const source of selected) {
@@ -9018,9 +10433,6 @@ async function handleOrderBoard(req, res, url, parts) {
     const now = new Date().toISOString();
     const actor = req.authUser?.name ?? "Əməkdaş";
     const allowed = { new: ["preparing", "cancelled"], preparing: ["ready", "new", "cancelled"], ready: ["delivered", "preparing", "cancelled"], delivered: [], cancelled: ["new"] };
-    if (order.parentOrderId && order.status === "ready" && nextStatus === "preparing") {
-      return send(res, 409, { error: "Hazır partiya yenidən hazırlanmağa qaytarıla bilməz. Qalan məhsullar ana sifarişdə hazırlanır." });
-    }
     const isOwner = normalizedRole(req.authUser?.role) === "sahib";
     const isCreator = String(order.createdByUserId || "") === String(req.authUser?.id || "") || (!order.createdByUserId && normalizeSalesRepresentativeName(order.createdBy || "") === normalizeSalesRepresentativeName(req.authUser?.name || ""));
     const canEditOrder = isOwner || hasPermission(req.authUser, "orders.edit");
@@ -9040,6 +10452,17 @@ async function handleOrderBoard(req, res, url, parts) {
     if (nextStatus !== order.status && !isOwner && !allowed[order.status]?.includes(nextStatus)) return send(res, 409, { error: "Bu mərhələ keçidi mümkün deyil." });
     const orderEdited = canEditOrder && (body.customerName !== undefined || body.note !== undefined || Array.isArray(body.items)) && nextStatus === order.status;
     if ((body.customerName !== undefined || body.note !== undefined) && !canEditOrder) return send(res, 403, { error: "Sifarişi dəyişmək icazəniz yoxdur." });
+    if (body.deliveryMethod !== undefined && (canEditOrder || isCreator || hasPermission(req.authUser, "orders.deliver") || hasPermission(req.authUser, "orders.prepare"))) {
+      const normalizedDelivery = normalizeOrderDeliveryMethod(body.deliveryMethod);
+      const prevDelivery = JSON.stringify(order.deliveryMethod || null);
+      const nextDelivery = JSON.stringify(normalizedDelivery || null);
+      if (normalizedDelivery) order.deliveryMethod = normalizedDelivery;
+      else delete order.deliveryMethod;
+      if (prevDelivery !== nextDelivery) {
+        order.audit ??= [];
+        order.audit.push({ id: randomUUID(), action: "deliveryMethodChanged", by: actor, userId: req.authUser?.id, at: now });
+      }
+    }
     if (canEditOrder) {
       if (body.customerName !== undefined) {
         const customerName = String(body.customerName).trim();
@@ -9063,7 +10486,7 @@ async function handleOrderBoard(req, res, url, parts) {
         }));
       }
     }
-    if (nextStatus === "ready") {
+    if (nextStatus === "ready" && (previousStatus !== "ready" || !orderEdited)) {
       const items = Array.isArray(body.items) ? body.items : order.items;
       if (items.some((item) => !(Number(item.preparedQuantity) > 0))) return send(res, 400, { error: "Hazır etməzdən əvvəl bütün faktiki miqdarları yazın." });
       const rollError = requiredPreparedRollError(items);
@@ -9090,7 +10513,57 @@ async function handleOrderBoard(req, res, url, parts) {
       order.history ??= [];
       order.history.push({ status: nextStatus, at: now, by: actor, ...(nextStatus === "cancelled" ? { reason: cancellationReason } : {}) });
       if (nextStatus === "preparing") order.preparedBy = actor;
-      if (nextStatus === "ready") order.readyAt = now;
+      if (nextStatus === "ready" && (previousStatus !== "ready" || !orderEdited)) {
+        order.readyAt = now;
+        if (order.isChangeCard && order.parentOrderId) {
+          const parent = db.orderBoard.find((candidate) => String(candidate.id) === String(order.parentOrderId));
+          if (parent && !["delivered", "cancelled", "fulfilled"].includes(parent.status)) {
+            if (!order.isRemovalOnlyChangeCard) {
+              parent.items ??= [];
+              for (const preparedItem of order.items || []) {
+                const pKey = preparedItem.productId != null
+                  ? `id:${preparedItem.productId}`
+                  : `name:${String(preparedItem.productCode || "").trim().toLocaleUpperCase("tr")}|${String(preparedItem.productName || "").trim().toLocaleUpperCase("tr")}`;
+                const existing = parent.items.find((cand) => {
+                  const cKey = cand.productId != null
+                    ? `id:${cand.productId}`
+                    : `name:${String(cand.productCode || "").trim().toLocaleUpperCase("tr")}|${String(cand.productName || "").trim().toLocaleUpperCase("tr")}`;
+                  return cKey === pKey && !cand.cutAllowanceApplied;
+                });
+                if (existing) {
+                  existing.quantity = Number(((Number(existing.quantity) || 0) + (Number(preparedItem.quantity) || 0)).toFixed(3)) || preparedItem.quantity || existing.quantity;
+                  existing.preparedQuantity = Number(((Number(existing.preparedQuantity) || 0) + (Number(preparedItem.preparedQuantity) || 0)).toFixed(3));
+                  const sumOrdRolls = (Number(existing.orderedRollCount) || 0) + (Number(preparedItem.orderedRollCount) || 0);
+                  if (sumOrdRolls > 0) existing.orderedRollCount = sumOrdRolls;
+                  const sumPrepRolls = (Number(existing.preparedRollCount) || 0) + (Number(preparedItem.preparedRollCount) || 0);
+                  if (sumPrepRolls > 0) existing.preparedRollCount = sumPrepRolls;
+                  existing.isExtraAddition = true;
+                } else {
+                  parent.items.push(structuredClone(preparedItem));
+                }
+              }
+            }
+            delete parent.pendingWarehouseChange;
+            delete parent.warehouseChangeNotice;
+            parent.updatedAt = now;
+            parent.audit ??= [];
+            parent.audit.push({ id: randomUUID(), action: "changeCardMergedToParent", oldValue: order.number, newValue: "Değişiklik/ek ürün hazırlandı ve ana siparişe eklendi", by: actor, userId: req.authUser?.id, at: now });
+            if (parent.approvalForm) {
+              syncOrderApprovalFormOnItemsChange(db, parent, {
+                actor,
+                userId: req.authUser?.id,
+                now,
+                reason: `${order.number} hazırlandı ve eklendi`,
+                submitForApproval: true,
+              });
+            }
+            order.status = "fulfilled";
+            order.mergedIntoOrderId = parent.id;
+            order.mergedIntoOrderNumber = parent.number;
+            order.history.push({ status: "fulfilled", at: now, by: actor });
+          }
+        }
+      }
       if (previousStatus === "ready" && nextStatus === "preparing") {
         delete order.readyAt;
         order.despatchReady = false;
@@ -9106,10 +10579,13 @@ async function handleOrderBoard(req, res, url, parts) {
         if (!canDeliverWithoutProof && !hasDeliveryProof) return send(res, 400, { error: "Təhvil faylı məcburidir." });
         const requestedDeliveryDate = String(body.deliveryDate || "").trim();
         const activeBusinessDate = activeOrderDayKey(db);
+        const earliestCarriedDate = (Array.isArray(order.rolloverHistory)
+          ? order.rolloverHistory.map((entry) => String(entry.fromDate || "")).filter(Boolean).sort()[0]
+          : "") || String(order.businessDate || "");
         if (requestedDeliveryDate) {
           if (!/^\d{4}-\d{2}-\d{2}$/.test(requestedDeliveryDate)) return send(res, 400, { error: "Teslim tarihi geçersiz." });
-          if (!(String(order.businessDate || "") < activeBusinessDate)) return send(res, 409, { error: "Eski tarih yalnız önceki günden devreden hazır sipariş için seçilebilir." });
-          if (requestedDeliveryDate < String(order.businessDate) || requestedDeliveryDate > activeBusinessDate) return send(res, 400, { error: "Teslim tarihi sipariş günü ile açık iş günü arasında olmalıdır." });
+          if (!(earliestCarriedDate && earliestCarriedDate < activeBusinessDate)) return send(res, 409, { error: "Eski tarih yalnız önceki günden devreden hazır sipariş için seçilebilir." });
+          if (requestedDeliveryDate < earliestCarriedDate || requestedDeliveryDate > activeBusinessDate) return send(res, 400, { error: "Teslim tarihi sipariş günü ile açık iş günü arasında olmalıdır." });
         }
         order.deliveryDate = requestedDeliveryDate || activeBusinessDate;
         order.deliveredAt = requestedDeliveryDate ? new Date(`${requestedDeliveryDate}T12:00:00.000Z`).toISOString() : now;
@@ -9204,7 +10680,7 @@ async function handleOrderBoard(req, res, url, parts) {
         cancelDeferredRelease(db, order, actor, cancellationReason, now);
         await notifyUsers(db, order, orderActivityRecipients(db, order), "order_cancelled", "Sipariş iptal edildi", `${actor} tarafından iptal edildi · ${order.number} · Sebep: ${cancellationReason}`, req.authUser);
       }
-      if (nextStatus === "ready") {
+      if (nextStatus === "ready" && (previousStatus !== "ready" || !orderEdited)) {
         await notifyUsers(db, order, orderActivityRecipients(db, order), "order_ready", "Sipariş hazırlandı", `${actor} tarafından hazırlandı · ${order.number} · ${order.customerName}`, req.authUser);
       }
       if (statusWasRolledBack) {
@@ -9232,6 +10708,102 @@ async function handleOrderBoard(req, res, url, parts) {
     }
     if (orderEdited) {
       const reason = String(body.editReason || "Düzenleme nedeni belirtilmedi").trim().slice(0, 300);
+      const removedLabels = [];
+      const addedLabels = [];
+      const changedLabels = [];
+      const itemKey = (item) => item?.productId != null
+        ? `id:${item.productId}`
+        : `name:${String(item?.productCode || "").trim().toLocaleUpperCase("tr")}|${String(item?.productName || "").trim().toLocaleUpperCase("tr")}`;
+      const beforeMap = new Map();
+      for (const oldItem of beforeEdit.items) {
+        const key = itemKey(oldItem);
+        beforeMap.set(key, oldItem);
+      }
+      const afterKeys = new Set(order.items.map(itemKey));
+      const removedOrderItems = [];
+      for (const oldItem of beforeEdit.items) {
+        if (!afterKeys.has(itemKey(oldItem))) {
+          removedLabels.push(`${oldItem.productCode || ""} ${oldItem.productName || ""}`.trim());
+          removedOrderItems.push(oldItem);
+        }
+      }
+      const addedItemsToStage = [];
+      const keptItems = [];
+      for (let idx = 0; idx < order.items.length; idx += 1) {
+        const newItem = order.items[idx];
+        const key = itemKey(newItem);
+        const oldAtIdx = beforeEdit.items[idx];
+        const sameProductAtIdx = oldAtIdx && itemKey(oldAtIdx) === key;
+        const oldItem = sameProductAtIdx ? oldAtIdx : beforeMap.get(key);
+        const isSwappedAtIdx = Boolean(oldAtIdx && itemKey(oldAtIdx) !== key);
+        const label = `${newItem.productCode || ""} ${newItem.productName || ""}`.trim();
+        if (!oldItem || isSwappedAtIdx) {
+          addedLabels.push(label);
+          newItem.isExtraAddition = true;
+          newItem.addedAt = now;
+          newItem.addedBy = actor;
+          newItem.preparedQuantity = null;
+          delete newItem.preparedRollCount;
+          if (["preparing", "ready"].includes(order.status)) {
+            addedItemsToStage.push(newItem);
+            continue;
+          }
+        } else if (
+          Number(oldItem.quantity || 0) !== Number(newItem.quantity || 0)
+          || Number(oldItem.orderedRollCount || 0) !== Number(newItem.orderedRollCount || 0)
+        ) {
+          changedLabels.push(label);
+        }
+        keptItems.push(newItem);
+      }
+      if (addedItemsToStage.length > 0 && keptItems.length > 0) {
+        order.items = keptItems;
+      }
+      if (removedLabels.length || addedLabels.length || changedLabels.length) {
+        const partsSummary = [];
+        if (removedLabels.length) partsSummary.push(`Çıkarılan (iade): ${removedLabels.join(", ")}`);
+        if (addedLabels.length) partsSummary.push(`Hazırlanacak: ${addedLabels.join(", ")}`);
+        if (changedLabels.length) partsSummary.push(`Miktar değişen: ${changedLabels.join(", ")}`);
+        const summary = partsSummary.join(" · ");
+        if ((addedItemsToStage.length > 0 || removedOrderItems.length > 0) && ["preparing", "ready"].includes(order.status)) {
+          delete order.warehouseChangeNotice;
+          createChangeCardInNew(db, order, {
+            items: addedItemsToStage,
+            removedOrderItems,
+            summary,
+            removed: removedLabels,
+            added: addedLabels,
+            reason,
+            actor,
+            userId: req.authUser?.id,
+            now,
+            isRemovalOnly: addedItemsToStage.length === 0 && removedOrderItems.length > 0,
+          });
+        } else {
+          order.warehouseChangeNotice = {
+            summary,
+            removed: removedLabels,
+            added: addedLabels,
+            changed: changedLabels,
+            reason,
+            at: now,
+            by: actor,
+          };
+        }
+      }
+      if (order.approvalForm && (removedLabels.length || addedLabels.length || changedLabels.length) && body.reviseApprovedForm !== false) {
+        const activeForm = order.approvalForm.exportDocuments?.proforma || order.approvalForm;
+        const canRejectApproved = isOwner || hasPermission(req.authUser, "order_forms.reject_approved");
+        if (activeForm?.status !== "approved" || canRejectApproved || body.reviseApprovedForm === true) {
+          syncOrderApprovalFormOnItemsChange(db, order, {
+            actor,
+            userId: req.authUser?.id,
+            now,
+            reason: `Sipariş değişikliği: ${reason}`,
+            submitForApproval: body.submitRevisedForm === true,
+          });
+        }
+      }
       for (const removed of (Array.isArray(body.removedItems) ? body.removedItems : [])) {
         const removalReason = String(removed?.reason || "").trim().slice(0, 300);
         if (!removalReason) continue;
@@ -9247,15 +10819,69 @@ async function handleOrderBoard(req, res, url, parts) {
         if (oldSummary !== newSummary || String(oldItem?.lineNote || "") !== String(newItem?.lineNote || "")) order.audit.push({ id: randomUUID(), action: "orderItemEdited", itemIndex: index, productId: newItem?.productId || oldItem?.productId, productName: newItem?.productName || oldItem?.productName, oldValue: oldSummary, newValue: newSummary, reason, by: actor, userId: req.authUser?.id, at: now });
       }
       order.audit.push({ id: randomUUID(), action: "orderEdited", reason, by: actor, userId: req.authUser?.id, at: now });
+      const warehouseUsers = db.authUsers.filter((user) => orderWorkflowRole(user) === "warehouse" || hasPermission(user, "orders.prepare"));
+      const recipients = [...new Map([...orderActivityRecipients(db, order), ...warehouseUsers].map((u) => [u.id, u])).values()];
       await notifyUsers(
         db,
         order,
-        orderActivityRecipients(db, order),
+        recipients,
         "order_edited",
-        "Sipariş düzenlendi",
-        `${actor} tarafından düzenlendi · ${order.number} · ${order.customerName}`,
+        (removedLabels.length || addedLabels.length || changedLabels.length) && order.status === "preparing"
+          ? "Sipariş ürün değişikliği (Depo)"
+          : "Sipariş düzenlendi",
+        order.warehouseChangeNotice?.summary
+          ? `${actor} · ${order.number} · ${order.customerName} · ${order.warehouseChangeNotice.summary}`
+          : `${actor} tarafından düzenlendi · ${order.number} · ${order.customerName}`,
         req.authUser,
       );
+    }
+    if (body.confirmRemovalChangeCard === true && order.isChangeCard && order.parentOrderId) {
+      const parent = db.orderBoard.find((candidate) => String(candidate.id) === String(order.parentOrderId));
+      if (parent) {
+        delete parent.pendingWarehouseChange;
+        delete parent.warehouseChangeNotice;
+        parent.updatedAt = now;
+        parent.audit ??= [];
+        parent.audit.push({ id: randomUUID(), action: "changeCardRemovalConfirmed", oldValue: order.number, newValue: "Çıkarılan ürün depoda rafa iade edildi (Onaylandı)", by: actor, userId: req.authUser?.id, at: now });
+      }
+      order.status = "fulfilled";
+      order.mergedIntoOrderId = parent?.id || order.parentOrderId;
+      order.mergedIntoOrderNumber = parent?.number || order.parentOrderNumber;
+      order.updatedAt = now;
+      order.history ??= [];
+      order.history.push({ status: "fulfilled", at: now, by: actor });
+    }
+    if (body.cancelPendingChangeCard === true) {
+      const targetCard = order.isChangeCard
+        ? order
+        : db.orderBoard.find((candidate) => (
+            String(candidate.id) === String(order.pendingWarehouseChange?.changeOrderId || "")
+            || (order.pendingWarehouseChange?.changeOrderNumber && candidate.number === order.pendingWarehouseChange.changeOrderNumber)
+          ));
+      if (targetCard && targetCard.isChangeCard) {
+        cancelChangeCardAndRestoreParent(db, targetCard, {
+          actor,
+          userId: req.authUser?.id,
+          now,
+          reason: String(body.cancellationReason || "Değişiklik kartı iptal edildi").trim(),
+        });
+      }
+      delete order.pendingWarehouseChange;
+      delete order.warehouseChangeNotice;
+    }
+    if (body.acknowledgeWarehouseChanges === true) {
+      delete order.warehouseChangeNotice;
+      delete order.hasExtraAdditions;
+      for (const item of (order.items || [])) {
+        delete item.isExtraAddition;
+      }
+    }
+    if (nextStatus === "ready" && previousStatus !== "ready") {
+      delete order.warehouseChangeNotice;
+      delete order.hasExtraAdditions;
+      for (const item of (order.items || [])) {
+        delete item.isExtraAddition;
+      }
     }
     if (body.saveDraft === true && order.status === "preparing") {
       order.draftUpdatedAt = now;
@@ -9284,8 +10910,13 @@ async function handleOrderBoard(req, res, url, parts) {
     }
     db.orderTrash ??= [];
     const [order] = db.orderBoard.splice(index, 1);
-    order.deletedAt = new Date().toISOString();
-    order.deletedBy = req.authUser?.name ?? "Sahib";
+    const deletedNow = new Date().toISOString();
+    const deletedActor = req.authUser?.name ?? "Sahib";
+    if (order.isChangeCard && order.parentOrderId) {
+      cancelChangeCardAndRestoreParent(db, order, { actor: deletedActor, userId: req.authUser?.id, now: deletedNow, reason: deletionReason });
+    }
+    order.deletedAt = deletedNow;
+    order.deletedBy = deletedActor;
     order.deletionReason = deletionReason;
     order.audit ??= [];
     order.audit.push({ id: randomUUID(), action: "deleted", reason: deletionReason, by: order.deletedBy, userId: req.authUser?.id, at: order.deletedAt });
@@ -12213,7 +13844,11 @@ async function handleApiRequest(req, res) {
       const resource = String(parts[2] || "");
       const action = String(parts[3] || "");
       let required = ["orders.view"];
-      if (req.method === "GET") {
+      if (resource === "delivery-waiting") {
+        required = req.method === "GET"
+          ? ["orders.view", "orders.create", "orders.edit", "order_forms.edit"]
+          : ["orders.create", "orders.edit", "order_forms.edit"];
+      } else if (req.method === "GET") {
         if (resource === "notification-control") required = ["employees.manage"];
         else if (resource === "notifications" && action === "history") required = ["employees.manage"];
         else if (resource === "catalog") required = ["products.view", "products.manage"];
@@ -12239,8 +13874,10 @@ async function handleApiRequest(req, res) {
       else if (resource === "trash") required = ["trash.manage"];
       else if (!resource && req.method === "POST") required = ["orders.create"];
       else if (resource === "match") required = ["orders.create"];
-      else if (resource === "merge-ready") required = ["orders.merge_ready"];
+      else if (resource === "merge-ready") required = ["orders.merge_ready", "orders.create", "orders.edit"];
+      else if (action === "append-items") required = ["orders.create", "orders.edit", "orders.view"];
       else if (action === "undo-merge") required = ["orders.merge_ready"];
+      else if (action === "split-ready") required = ["orders.merge_ready", "orders.edit", "orders.create"];
       else if (action === "loan-return") required = ["orders.edit"];
       else if (action === "defer-delivery") required = ["orders.edit", "orders.create", "orders.view"];
       else if (action === "attachments") required = req.method === "POST" ? ["documents.create", "orders.deliver"] : ["documents.delete", "orders.deliver"];
@@ -12335,7 +13972,7 @@ const server = createServer((req, res) => {
   });
   const method = String(req.method ?? "GET").toUpperCase();
   const path = String(req.url ?? "").split("?", 1)[0];
-  const readOnly = (method === "GET" || method === "HEAD" || method === "OPTIONS" || path.endsWith("/presence") || path.endsWith("/preview-pdf")) && path !== "/api/daily/management";
+  const readOnly = (method === "GET" || method === "HEAD" || method === "OPTIONS" || path.endsWith("/presence") || path.endsWith("/preview-pdf") || path.endsWith("/price-quote-pdf")) && path !== "/api/daily/management";
   databaseReadContext.run({ clone: !readOnly }, () => {
     if (readOnly) {
       void handleApiRequest(req, res);
