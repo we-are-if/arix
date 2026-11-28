@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { MessageSquare, Copy, Check, Package, FileText, Eye, Pencil, Play, Truck, History, Trash2, ClipboardList, NotepadText } from "lucide-react";
+import { MessageSquare, Copy, Check, Package, FileText, Eye, Pencil, Play, Truck, History, Trash2, ClipboardList, NotepadText, Plus, ArrowLeftRight, RotateCcw } from "lucide-react";
 
 export type ContextMenuTarget =
   | {
@@ -29,6 +29,8 @@ export type ContextMenuTarget =
         status?: string;
         itemsCount?: number;
         hasNote?: boolean;
+        isChangeCard?: boolean;
+        hasPendingChange?: boolean;
       };
     };
 
@@ -37,8 +39,8 @@ export interface AriXContextMenuProps {
   position: { x: number; y: number } | null;
   onClose: () => void;
   onShareInChat: (target: ContextMenuTarget) => void;
-  onOrderAction?: (target: Extract<ContextMenuTarget, { type: "order" }>, action: "open" | "edit" | "note" | "prepare" | "delivery" | "documents" | "defer" | "history" | "delete") => void;
-  permissions?: { edit?: boolean; prepare?: boolean; deliver?: boolean; documents?: boolean; defer?: boolean; delete?: boolean; audit?: boolean };
+  onOrderAction?: (target: Extract<ContextMenuTarget, { type: "order" }>, action: "open" | "edit" | "note" | "delivery_method" | "append_item" | "swap_item" | "cancel_change_card" | "prepare" | "delivery" | "documents" | "defer" | "history" | "delete") => void;
+  permissions?: { edit?: boolean; deliveryMethod?: boolean; prepare?: boolean; deliver?: boolean; documents?: boolean; defer?: boolean; delete?: boolean; audit?: boolean };
   onCopySuccess?: (msg: string) => void;
 }
 
@@ -136,7 +138,7 @@ export function AriXContextMenu({
     }
   };
 
-  const runOrderAction = (action: "open" | "edit" | "note" | "prepare" | "delivery" | "documents" | "defer" | "history" | "delete") => {
+  const runOrderAction = (action: "open" | "edit" | "note" | "delivery_method" | "append_item" | "swap_item" | "cancel_change_card" | "prepare" | "delivery" | "documents" | "defer" | "history" | "delete") => {
     if (target.type !== "order") return;
     onOrderAction?.(target, action);
     onClose();
@@ -199,6 +201,10 @@ export function AriXContextMenu({
             <button type="button" className="arix-cm-action primary" onClick={() => runOrderAction("open")}><span className="arix-cm-action-icon open"><Eye size={16} /></span><div className="arix-cm-action-label"><b>Siparişi aç</b><small>Tüm detayları ve akışı görüntüle</small></div></button>
             {permissions.edit && ["new", "preparing", "ready"].includes(orderStatus) && <button type="button" className="arix-cm-action" onClick={() => runOrderAction("edit")}><span className="arix-cm-action-icon"><Pencil size={16} /></span><div className="arix-cm-action-label"><b>Siparişi düzenle</b><small>Müşteri, ürün ve notları değiştir</small></div></button>}
             {permissions.edit && <button type="button" className="arix-cm-action" onClick={() => runOrderAction("note")}><span className="arix-cm-action-icon"><NotepadText size={16} /></span><div className="arix-cm-action-label"><b>{target.order.hasNote ? "Notu düzenle" : "Not ekle"}</b><small>Detay ekranına girmeden kaydet</small></div></button>}
+            {(permissions.deliveryMethod || permissions.edit || permissions.deliver) && <button type="button" className="arix-cm-action" onClick={() => runOrderAction("delivery_method")}><span className="arix-cm-action-icon delivery"><Truck size={16} /></span><div className="arix-cm-action-label"><b>Teslim şeklini değiştir</b><small>Kendi aracımız, kargo, ambar, nakliyeci</small></div></button>}
+            {permissions.edit && !target.order.isChangeCard && ["new", "preparing", "ready"].includes(orderStatus) && <button type="button" className="arix-cm-action" onClick={() => runOrderAction("append_item")}><span className="arix-cm-action-icon prepare"><Plus size={16} /></span><div className="arix-cm-action-label"><b>+ Ek ürün ekle</b><small>Metre bilmeden rulo/ürün ekle, depoya bildir</small></div></button>}
+            {permissions.edit && !target.order.isChangeCard && ["new", "preparing", "ready"].includes(orderStatus) && <button type="button" className="arix-cm-action" onClick={() => runOrderAction("swap_item")}><span className="arix-cm-action-icon"><ArrowLeftRight size={16} /></span><div className="arix-cm-action-label"><b>Ürün değiştir / çıkar</b><small>Yanlış kodu değiştir, depo & formu güncelle</small></div></button>}
+            {(permissions.edit || permissions.prepare) && (target.order.isChangeCard || target.order.hasPendingChange) && <button type="button" className="arix-cm-action danger" onClick={() => runOrderAction("cancel_change_card")}><span className="arix-cm-action-icon"><RotateCcw size={16} /></span><div className="arix-cm-action-label"><b>Değişikliği iptal et (Geri al)</b><small>Değişiklik kartını kapat, eski ürünü ve onayı geri yükle</small></div></button>}
             {permissions.prepare && orderStatus === "new" && <button type="button" className="arix-cm-action" onClick={() => runOrderAction("prepare")}><span className="arix-cm-action-icon prepare"><Play size={16} /></span><div className="arix-cm-action-label"><b>Hazırlamaya başla</b><small>Siparişi hazırlama panosuna al</small></div></button>}
             {permissions.prepare && orderStatus === "preparing" && <button type="button" className="arix-cm-action" onClick={() => runOrderAction("prepare")}><span className="arix-cm-action-icon prepare"><Play size={16} /></span><div className="arix-cm-action-label"><b>Hazırlamaya devam et</b><small>Hazırlanan metre ve ruloları aç</small></div></button>}
             {permissions.deliver && ["ready", "delivered"].includes(orderStatus) && <button type="button" className="arix-cm-action" onClick={() => runOrderAction("delivery")}><span className="arix-cm-action-icon delivery"><Truck size={16} /></span><div className="arix-cm-action-label"><b>{orderStatus === "ready" ? "Teslimatı yönet" : "Teslim bilgilerini aç"}</b><small>İrsaliye, teslim notu ve kanıtlar</small></div></button>}

@@ -3,7 +3,7 @@ import { canWithdrawApproval } from "../../shared/approvalPermissions.js";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import readXlsxFile, { readSheet } from "read-excel-file/browser";
-import { Archive, ArrowLeft, Bell, Building2, CalendarDays, Camera, Check, ChevronDown, ChevronLeft, ChevronRight, CircleDollarSign, ClipboardCopy, Download, Eye, FileText, HandCoins, Layers3, ListChecks, Lock, LockOpen, Maximize2, Menu, MessageSquare, Moon, MoreVertical, NotepadText, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Printer, RotateCcw, ScanText, Scissors, Search, Send, Settings2, Share2, Smartphone, Sun, Trash2, Truck, UserRound, X } from "lucide-react";
+import { Archive, ArrowLeft, Bell, Building2, CalendarDays, Camera, Check, ChevronDown, ChevronLeft, ChevronRight, CircleDollarSign, ClipboardCopy, Download, Eye, FileText, HandCoins, Layers3, ListChecks, Lock, LockOpen, Maximize2, Megaphone, Menu, MessageSquare, Moon, MoreHorizontal, MoreVertical, NotepadText, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Printer, RotateCcw, ScanText, Scissors, Search, Send, Settings2, Share2, Smartphone, Sun, Trash2, Truck, UserRound, X } from "lucide-react";
 import AriXLogo from "../../src/components/AriXLogo";
 import { matchOrderFormItems, mergeFormWarning } from "../../shared/orderFormItems.js";
 import { sortApprovalHistory } from "../../shared/approvalFormHistory.js";
@@ -41,6 +41,44 @@ type Product = {
   availableQuantity?: number;
   rollCount?: number;
 };
+type CustomerPriceQuoteChange = {
+  code: string;
+  name: string;
+  oldPrice: number | null;
+  newPrice: number | null;
+  kind: "added" | "removed" | "changed";
+};
+
+type CustomerPriceQuoteRecord = {
+  id: string;
+  quoteNumber: string;
+  baseQuoteNumber?: string;
+  revision: number;
+  date: string;
+  createdAt: string;
+  createdBy: string;
+  createdByUserId?: string;
+  priceSource: "DEPO" | "ANTREPO_TRANSIT";
+  currency: "USD" | "EUR" | "TRY";
+  termsLanguage: "tr" | "en" | "az" | "ru";
+  termsText: string;
+  layoutVariant?: "classic" | "corporate";
+  note?: string;
+  pricedCount: number;
+  prices: Record<string, number>;
+  customerSnapshot?: {
+    name?: string;
+    contact?: string;
+    phone?: string;
+    email?: string;
+    salesRepresentative?: string;
+    country?: string;
+    addressLine1?: string;
+    addressLine2?: string;
+  };
+  changes?: CustomerPriceQuoteChange[];
+};
+
 type Customer = {
   id: string;
   name: string;
@@ -58,6 +96,7 @@ type Customer = {
   customerType?: "domestic" | "foreign";
   country?: string;
   priceLists?: Record<string, Record<string, number>>;
+  priceQuotes?: CustomerPriceQuoteRecord[];
 };
 
 function defaultExportDiscount(customerName: string) {
@@ -69,10 +108,15 @@ type AliasRule = { trigger: string; replacement: string; category?: string };
 type Employee = {
   id: string;
   name: string;
+  username?: string;
   email: string;
   phone?: string;
   role: string;
   active: boolean;
+  emailVerified?: boolean;
+  onboardingRequired?: boolean;
+  passwordChangeRequired?: boolean;
+  passwordEnabled?: boolean;
   permissions?: string[];
   notificationPreferences?: { inApp: boolean; push: boolean; events: Record<string, boolean> };
   notificationPermissions?: { events: Record<string, boolean> };
@@ -309,6 +353,9 @@ type OrderItem = Match & {
   preparedBy?: string;
   preparedByUserId?: string;
   preparedAt?: string;
+  isExtraAddition?: boolean;
+  addedAt?: string;
+  addedBy?: string;
 };
 
 const CUT_ALLOWANCE_REQUIRED_BELOW_METERS = 70;
@@ -373,6 +420,7 @@ type ApprovalFormLine = {
   innerUnit?: "M2" | "M" | "ROLL" | "BOX" | "BUCKET" | "PCS" | "KG" | "LT" | "ML" | "GR" | "SET" | "PALLET" | "BAG" | "CRATE" | "BUNDLE";
   priceBasis?: "PACKAGE" | "CONTENT" | "BOX" | "PCS";
   manual?: boolean;
+  backupManual?: boolean;
   packageCount?: number;
   netWeight?: number;
   grossWeight?: number;
@@ -525,7 +573,7 @@ const approvalDocumentVariant = (form: ApprovalForm, documentType: ExportDocumen
   };
 };
 
-type ApprovalFormVersionEntry = ApprovalFormRevision & { isCurrent?: boolean; isMissing?: boolean };
+type ApprovalFormVersionEntry = ApprovalFormRevision & { isCurrent?: boolean; isMissing?: boolean; isBackup?: boolean };
 
 function approvalFormRevisionNumber(revision: ApprovalFormVersionEntry): string {
   if (revision.documentType === "domestic") return revision.form.number;
@@ -740,7 +788,50 @@ type Order = {
   deferredDeliveryDocumentId?: string;
   inheritedApprovalForm?: { orderId: string; orderNumber: string; formNumber: string };
   inheritedDespatch?: { orderId: string; orderNumber: string; number: string; withoutDespatch?: boolean };
+  deliveryMethod?: OrderDeliveryMethod;
+  hasExtraAdditions?: boolean;
+  isChangeCard?: boolean;
+  isRemovalOnlyChangeCard?: boolean;
+  pendingWarehouseChange?: {
+    changeOrderId: string;
+    changeOrderNumber: string;
+    summary: string;
+    at?: string;
+    by?: string;
+  };
+  warehouseChangeNotice?: {
+    summary: string;
+    removed?: string[];
+    added?: string[];
+    changed?: string[];
+    reason?: string;
+    at?: string;
+    by?: string;
+  };
 };
+
+type OrderDeliveryMethod = {
+  carrier: "own_vehicle" | "pickup" | "cargo_pickup" | "freight";
+  target?: "customer" | "cargo" | "depot" | "freight";
+  detail?: string;
+};
+
+function formatDeliveryMethodLabel(method?: OrderDeliveryMethod): string {
+  if (!method) return "";
+  const detail = String(method.detail || "").trim();
+  if (method.carrier === "pickup") {
+    if (method.target === "cargo") return detail ? `Depodan alım · ${detail}` : "Depodan alım · Kargo";
+    if (method.target === "depot") return detail ? `Depodan alım · ${detail}` : "Depodan alım · Ambar";
+    if (method.target === "freight") return detail ? `Depodan alım · Nakliyeci (${detail})` : "Depodan alım · Nakliyeci";
+    return "Depodan alım";
+  }
+  if (method.carrier === "cargo_pickup") return detail ? `Depodan alım · ${detail}` : "Depodan alım · Kargo";
+  if (method.carrier === "freight") return detail ? `Nakliyeci · ${detail}` : "Nakliyeci";
+  if (method.target === "cargo") return detail ? `Aracımız → ${detail}` : "Aracımız → Kargo";
+  if (method.target === "depot") return detail ? `Aracımız → ${detail}` : "Aracımız → Ambar";
+  if (method.target === "freight") return detail ? `Aracımız → Nakliyeci (${detail})` : "Aracımız → Nakliyeci";
+  return detail ? `Aracımız → Müşteri (${detail})` : "Aracımız → Müşteri";
+}
 
 type DeferredDeliveryInvoiceOption = {
   id: string;
@@ -789,6 +880,15 @@ type DeliveryWaitingRelease = {
   cancelledAt?: string;
 };
 
+type DeliveryWaitingGroupFormInfo = {
+  hasForm: boolean;
+  status: "none" | "draft" | "approved" | "rejected" | "external";
+  submittedForApproval?: boolean;
+  number?: string;
+  orderId?: string;
+  rejectionReason?: string;
+};
+
 type DeliveryWaiting = {
   id: string;
   number: string;
@@ -800,6 +900,7 @@ type DeliveryWaiting = {
   items: DeliveryWaitingItem[];
   releases: DeliveryWaitingRelease[];
   externalDocuments?: Record<string, { sourceLabel?: string; hasApprovalForm?: boolean; hasDespatch?: boolean; approvalFormNumber?: string; despatchNumber?: string; markedAt?: string; markedBy?: string }>;
+  groupForms?: Record<string, DeliveryWaitingGroupFormInfo>;
   createdAt: string;
   createdBy: string;
   updatedAt?: string;
@@ -813,7 +914,22 @@ type Status =
   | "cancelled"
   | "fulfilled";
 type BoardStatus = "new" | "preparing" | "ready" | "delivered";
-type Session = { id: string; name: string; role: string; permissions?: string[]; notificationPreferences?: { inApp: boolean; push: boolean; events: Record<string, boolean> }; notificationPermissions?: { events: Record<string, boolean> } };
+type Session = {
+  id: string;
+  name: string;
+  username?: string;
+  role: string;
+  email?: string;
+  phone?: string;
+  emailVerified?: boolean;
+  onboardingRequired?: boolean;
+  passwordEnabled?: boolean;
+  passwordChangeRequired?: boolean;
+  smtpConfigured?: boolean;
+  permissions?: string[];
+  notificationPreferences?: { inApp: boolean; push: boolean; events: Record<string, boolean> };
+  notificationPermissions?: { events: Record<string, boolean> };
+};
 type OrderDocumentCreditUsage = { month: string; used: number; freeLimit: number; freeUsed: number; billable: number; unitPriceTry: number; amountTry: number; continuesAfterLimit: boolean };
 
 const notificationEventOptions = [
@@ -1594,6 +1710,7 @@ function preparedQuantityLabel(item: OrderItem) {
 }
 
 function readyMergeKey(order: Order) {
+  if (order.isChangeCard) return "";
   const despatchKey = order.despatchReady
     ? (!order.withoutDespatch && String(order.despatchNumber || "").trim()
       ? `despatch:${String(order.despatchNumber).trim().toLocaleLowerCase("tr")}`
@@ -2012,6 +2129,45 @@ function requestOrderRate(currency: string, date: string, refresh = false) {
   return promise;
 }
 
+const ANNOUNCEMENT_TEMPLATES = [
+  {
+    id: "despatch-approval",
+    label: "İrsaliye onayı",
+    title: "İrsaliye onay hatırlatması",
+    message: "Hazır aşamasındaki siparişlerin irsaliye ve onay işlemlerini kontrol edip tamamlamanızı rica ederiz.",
+  },
+  {
+    id: "form-approval",
+    label: "Form onayı",
+    title: "Onay bekleyen sipariş formları",
+    message: "Onay bekleyen proforma ve sipariş formlarını kontrol ederek onaylamanızı rica ederiz.",
+  },
+  {
+    id: "system-refresh",
+    label: "Sistem yenileme",
+    title: "Sistem güncellemesi yapıldı",
+    message: "AriX sisteminde yenileme yapılmıştır. Güncellemelerin görünmesi için sayfayı yenileyin (Ctrl+F5) veya uygulamayı kapatıp yeniden açın.",
+  },
+  {
+    id: "system-maintenance",
+    label: "Sistem bakımı",
+    title: "Sistem yenileme / bakım bilgilendirmesi",
+    message: "Kısa süreli sistem yenileme çalışması yapılacaktır. Açık işlemlerinizi kaydetmenizi rica ederiz.",
+  },
+  {
+    id: "prep-priority",
+    label: "Ürün hazırlama",
+    title: "Ürün hazırlama önceliği",
+    message: "Yeni aşamasındaki bekleyen siparişlerin ürün hazırlama işlemlerine öncelik verilmesini rica ederiz.",
+  },
+  {
+    id: "prep-dispatch",
+    label: "Araç çıkışı",
+    title: "Araç çıkışı öncesi hazırlık",
+    message: "Sevkiyat aracı çıkmadan önce hazır siparişlerin rulo, metre ve teslim şekli kontrollerini tamamlamanızı rica ederiz.",
+  },
+] as const;
+
 export default function App() {
   const [session, setSession] = useState<Session | null | undefined>(undefined);
   useEffect(() => {
@@ -2055,6 +2211,7 @@ export default function App() {
   const [mergeReadySelection, setMergeReadySelection] = useState<Order[] | null>(null);
   const [mergeReadyCheckedIds, setMergeReadyCheckedIds] = useState<string[]>([]);
   const [mergeFormStrategy, setMergeFormStrategy] = useState<"keep_separate" | "combine_single">("keep_separate");
+  const [mergeSameProducts, setMergeSameProducts] = useState(false);
   const [mergeReadyBusy, setMergeReadyBusy] = useState(false);
   const [mergeReadyError, setMergeReadyError] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -2080,6 +2237,8 @@ export default function App() {
   );
   const [languageMenuOpen, setLanguageMenuOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [accountProfileOpen, setAccountProfileOpen] = useState(false);
+  const [onboardingDismissed, setOnboardingDismissed] = useState(false);
   const [notificationMenuOpen, setNotificationMenuOpen] = useState(false);
   const [pushEnabled, setPushEnabled] = useState(false);
   const [chatPresetOrder, setChatPresetOrder] = useState<any | null>(null);
@@ -2092,6 +2251,24 @@ export default function App() {
   const [quickNoteText, setQuickNoteText] = useState("");
   const [quickNoteBusy, setQuickNoteBusy] = useState(false);
   const [quickNoteError, setQuickNoteError] = useState("");
+  const [quickDeliveryMethodOrder, setQuickDeliveryMethodOrder] = useState<Order | null>(null);
+  const [quickDeliveryMethod, setQuickDeliveryMethod] = useState<OrderDeliveryMethod>({ carrier: "own_vehicle", target: "customer", detail: "" });
+  const [quickDeliveryMethodBusy, setQuickDeliveryMethodBusy] = useState(false);
+  const [quickDeliveryMethodError, setQuickDeliveryMethodError] = useState("");
+  const [quickAppendOrder, setQuickAppendOrder] = useState<Order | null>(null);
+  const [quickAppendProductQuery, setQuickAppendProductQuery] = useState("");
+  const [quickAppendRolls, setQuickAppendRolls] = useState("1");
+  const [quickAppendMeters, setQuickAppendMeters] = useState("");
+  const [quickAppendBusy, setQuickAppendBusy] = useState(false);
+  const [quickAppendError, setQuickAppendError] = useState("");
+  const [quickSwapOrder, setQuickSwapOrder] = useState<Order | null>(null);
+  const [quickSwapSourceIndex, setQuickSwapSourceIndex] = useState(0);
+  const [quickSwapTargetQuery, setQuickSwapTargetQuery] = useState("");
+  const [quickSwapRolls, setQuickSwapRolls] = useState("");
+  const [quickSwapReason, setQuickSwapReason] = useState("Ürün değişikliği");
+  const [quickSwapReviseForm, setQuickSwapReviseForm] = useState(true);
+  const [quickSwapBusy, setQuickSwapBusy] = useState(false);
+  const [quickSwapError, setQuickSwapError] = useState("");
   const colTouchTimerRef = useRef<any>(null);
   const colTouchPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const [expandedCardIds, setExpandedCardIds] = useState<Record<string, boolean>>({});
@@ -2128,17 +2305,197 @@ export default function App() {
       setIsChatOpenExternal(true);
     }
   };
-  const handleContextOrderAction = (target: Extract<ContextMenuTarget, { type: "order" }>, action: "open" | "edit" | "note" | "prepare" | "delivery" | "documents" | "defer" | "history" | "delete") => {
+  const handleContextOrderAction = (target: Extract<ContextMenuTarget, { type: "order" }>, action: "open" | "edit" | "note" | "delivery_method" | "append_item" | "swap_item" | "cancel_change_card" | "prepare" | "delivery" | "documents" | "defer" | "history" | "delete") => {
     const order = orders.find((candidate) => candidate.id === target.order.id);
     if (!order) return;
+    if (action === "cancel_change_card") {
+      if (!window.confirm("Bu değişiklik kartını iptal edip eski ürünü ve formu geri yüklemek istiyor musunuz?")) return;
+      void api<Order>(`/api/orders/${order.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ cancelPendingChangeCard: true, cancellationReason: "Değişiklik kartı iptal edildi" }),
+      }).then(() => load()).catch((err) => setError(err instanceof Error ? err.message : "Değişiklik kartı iptal edilemedi."));
+      return;
+    }
     if (action === "note") {
       setQuickNoteOrder(order);
       setQuickNoteText(order.note || "");
       setQuickNoteError("");
       return;
     }
+    if (action === "delivery_method") {
+      setQuickDeliveryMethodOrder(order);
+      setQuickDeliveryMethod(order.deliveryMethod ?? { carrier: "own_vehicle", target: "customer", detail: "" });
+      setQuickDeliveryMethodError("");
+      return;
+    }
+    if (action === "append_item") {
+      setQuickAppendOrder(order);
+      setQuickAppendProductQuery("");
+      setQuickAppendRolls("1");
+      setQuickAppendMeters("");
+      setQuickAppendError("");
+      return;
+    }
+    if (action === "swap_item") {
+      setQuickSwapOrder(order);
+      setQuickSwapSourceIndex(0);
+      setQuickSwapTargetQuery("");
+      const firstItem = order.items?.[0];
+      setQuickSwapRolls(firstItem?.orderedRollCount ? String(firstItem.orderedRollCount) : "");
+      setQuickSwapReason("Ürün değişikliği");
+      setQuickSwapReviseForm(true);
+      setQuickSwapError("");
+      return;
+    }
     setOrderContextAction(action === "open" ? null : action);
     setActiveOrder(order);
+  };
+  const resolveCatalogProductFromQuery = (query: string) => {
+    const q = query.trim().toLocaleLowerCase("tr");
+    if (!q) return undefined;
+    const compact = q.replace(/\s+/g, "");
+    return products.find((p) => {
+      const code = (p.code || p.sku || "").trim().toLocaleLowerCase("tr");
+      const name = p.name.trim().toLocaleLowerCase("tr");
+      const label = `${code} · ${name}`;
+      return code === q || code.replace(/\s+/g, "") === compact || name === q || label === q;
+    }) || products.find((p) => {
+      const code = (p.code || p.sku || "").trim().toLocaleLowerCase("tr");
+      const name = p.name.trim().toLocaleLowerCase("tr");
+      return (code && q.includes(code)) || name.includes(q);
+    });
+  };
+  const saveQuickAppend = async () => {
+    if (!quickAppendOrder || quickAppendBusy) return;
+    const product = resolveCatalogProductFromQuery(quickAppendProductQuery);
+    if (!product) {
+      setQuickAppendError("Lütfen listeden bir ürün seçin (kod veya ürün adı yazın).");
+      return;
+    }
+    const rolls = Math.max(0, Math.trunc(Number(quickAppendRolls) || 0));
+    const meters = Math.max(0, Number(quickAppendMeters.replace(",", ".")) || 0);
+    if (!rolls && !meters) {
+      setQuickAppendError("Rulo sayısı veya metre girin.");
+      return;
+    }
+    setQuickAppendBusy(true);
+    setQuickAppendError("");
+    try {
+      const next = await api<Order>(`/api/orders/${quickAppendOrder.id}/append-items`, {
+        method: "POST",
+        body: JSON.stringify({
+          items: [{
+            source: quickAppendProductQuery.trim(),
+            productId: product.id,
+            productCode: product.code || product.sku || "",
+            productName: product.name,
+            unit: catalogProductUnit(product),
+            quantity: meters > 0 ? meters : null,
+            orderedRollCount: rolls > 0 ? rolls : undefined,
+            confidence: 1,
+            needsReview: false,
+          }],
+          mergeSameProducts: true,
+        }),
+      });
+      setOrders((current) => current.map((order) => order.id === next.id ? next : order));
+      setApprovalOrders((current) => current.map((order) => order.id === next.id ? next : order));
+      setActiveOrder((current) => current?.id === next.id ? next : current);
+      setQuickAppendOrder(null);
+      void load();
+    } catch (cause) {
+      setQuickAppendError(cause instanceof Error ? cause.message : "Ek ürün eklenemedi.");
+    } finally {
+      setQuickAppendBusy(false);
+    }
+  };
+  const saveQuickSwap = async () => {
+    if (!quickSwapOrder || quickSwapBusy) return;
+    const sourceItem = quickSwapOrder.items[quickSwapSourceIndex];
+    if (!sourceItem) return;
+    const hasTargetQuery = quickSwapTargetQuery.trim().length > 0;
+    const replacementProduct = hasTargetQuery ? resolveCatalogProductFromQuery(quickSwapTargetQuery) : undefined;
+    if (hasTargetQuery && !replacementProduct) {
+      setQuickSwapError("Yeni ürün kodunu/adını listeden seçin veya sadece çıkarmak için boş bırakın.");
+      return;
+    }
+    if (!hasTargetQuery && quickSwapOrder.items.length <= 1) {
+      setQuickSwapError("Siparişteki tek ürünü çıkaramazsınız; yerine yeni ürün seçin.");
+      return;
+    }
+    const reason = quickSwapReason.trim() || "Ürün değişikliği";
+    const nextRolls = Math.max(0, Math.trunc(Number(quickSwapRolls) || Number(sourceItem.orderedRollCount) || 0));
+    const nextQty = Number(sourceItem.quantity) > 0 ? Number(sourceItem.quantity) : null;
+    if (replacementProduct && !nextRolls && !nextQty) {
+      setQuickSwapError("Yeni ürün için rulo sayısı girin.");
+      return;
+    }
+    const nextItems = quickSwapOrder.items.flatMap((item, idx) => {
+      if (idx !== quickSwapSourceIndex) return [item];
+      if (!replacementProduct) return [];
+      return [{
+        ...item,
+        productId: replacementProduct.id,
+        productCode: replacementProduct.code || replacementProduct.sku || "",
+        productName: replacementProduct.name,
+        unit: catalogProductUnit(replacementProduct),
+        quantity: nextQty,
+        orderedRollCount: nextRolls > 0 ? nextRolls : undefined,
+        preparedQuantity: null,
+        preparedRollCount: undefined,
+        preparedBy: undefined,
+        preparedAt: undefined,
+      }];
+    });
+    const hasApprovedForm = quickSwapOrder.approvalForm?.status === "approved"
+      || quickSwapOrder.approvalForm?.exportDocuments?.proforma?.status === "approved";
+    const canRevise = currentWorkflowRole === "owner" || Boolean(session?.permissions?.includes("order_forms.reject_approved"));
+    setQuickSwapBusy(true);
+    setQuickSwapError("");
+    try {
+      const next = await api<Order>(`/api/orders/${quickSwapOrder.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          items: nextItems,
+          editReason: reason,
+          removedItems: [{
+            productId: sourceItem.productId,
+            productCode: sourceItem.productCode,
+            productName: sourceItem.productName,
+            reason,
+          }],
+          ...(hasApprovedForm && canRevise && quickSwapReviseForm ? { reviseApprovedForm: true, submitRevisedForm: true } : {}),
+        }),
+      });
+      setOrders((current) => current.map((order) => order.id === next.id ? next : order));
+      setApprovalOrders((current) => current.map((order) => order.id === next.id ? next : order));
+      setActiveOrder((current) => current?.id === next.id ? next : current);
+      setQuickSwapOrder(null);
+      void load();
+    } catch (cause) {
+      setQuickSwapError(cause instanceof Error ? cause.message : "Ürün değişikliği kaydedilemedi.");
+    } finally {
+      setQuickSwapBusy(false);
+    }
+  };
+  const saveQuickDeliveryMethod = async () => {
+    if (!quickDeliveryMethodOrder || quickDeliveryMethodBusy) return;
+    setQuickDeliveryMethodBusy(true);
+    setQuickDeliveryMethodError("");
+    try {
+      const next = await api<Order>(`/api/orders/${quickDeliveryMethodOrder.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ deliveryMethod: quickDeliveryMethod }),
+      });
+      setOrders((current) => current.map((order) => order.id === next.id ? next : order));
+      setApprovalOrders((current) => current.map((order) => order.id === next.id ? next : order));
+      setActiveOrder((current) => current?.id === next.id ? next : current);
+      setQuickDeliveryMethodOrder(null);
+    } catch (cause) {
+      setQuickDeliveryMethodError(cause instanceof Error ? cause.message : "Teslim şekli güncellenemedi.");
+    } finally {
+      setQuickDeliveryMethodBusy(false);
+    }
   };
   const saveQuickNote = async () => {
     if (!quickNoteOrder || quickNoteBusy) return;
@@ -2162,6 +2519,16 @@ export default function App() {
   const [notificationPreferencesOpen, setNotificationPreferencesOpen] = useState(false);
   const [myNotificationSettings, setMyNotificationSettings] = useState<{ preferences: { inApp: boolean; push: boolean; events: Record<string, boolean> }; permissions: { events: Record<string, boolean> } } | null>(null);
   const [notificationSettingsBusy, setNotificationSettingsBusy] = useState(false);
+  const [announcementOpen, setAnnouncementOpen] = useState(false);
+  const [announcementTitle, setAnnouncementTitle] = useState("");
+  const [announcementMessage, setAnnouncementMessage] = useState("");
+  const [announcementTargetMode, setAnnouncementTargetMode] = useState<"all" | "selected">("all");
+  const [announcementRecipients, setAnnouncementRecipients] = useState<Array<{ id: string; name: string; role: string }>>([]);
+  const [announcementSelectedIds, setAnnouncementSelectedIds] = useState<string[]>([]);
+  const [announcementSending, setAnnouncementSending] = useState(false);
+  const [announcementError, setAnnouncementError] = useState("");
+  const [announcementSuccess, setAnnouncementSuccess] = useState("");
+  const [announcementHistory, setAnnouncementHistory] = useState<Array<{ id: string; title: string; message: string; createdAt: string; createdBy: string; recipientCount: number }>>([]);
   const [boardSearch, setBoardSearch] = useState("");
   const [boardFilter, setBoardFilter] = useState<"all" | "my" | "despatch_pending" | "form_pending" | "export">("all");
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
@@ -2171,10 +2538,12 @@ export default function App() {
   const [inactiveOrdersOpen, setInactiveOrdersOpen] = useState(false);
   const [inactiveOrderBusyId, setInactiveOrderBusyId] = useState("");
   const [inactiveDetailOrder, setInactiveDetailOrder] = useState<Order | null>(null);
-  const [pageTab, setPageTab] = useState<"board" | "waiting" | "forms" | "days" | "stock">(() => {
+  const [pageTab, setPageTab] = useState<"board" | "waiting" | "forms" | "customers" | "days" | "stock">(() => {
     const saved = localStorage.getItem("arix-order-page-tab");
-    return ["board", "forms", "days", "stock"].includes(saved || "") ? saved as "board" | "waiting" | "forms" | "days" | "stock" : "board";
+    return ["board", "forms", "customers", "days", "stock"].includes(saved || "") ? saved as "board" | "waiting" | "forms" | "customers" | "days" | "stock" : "board";
   });
+  const [mobileDockExpanded, setMobileDockExpanded] = useState(false);
+  const mobileDockTouchStartYRef = useRef<number | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
     try { return localStorage.getItem("arix-order-sidebar-collapsed") === "1"; } catch { return false; }
   });
@@ -2321,6 +2690,7 @@ export default function App() {
     knownNotificationIdsRef.current = new Set();
     notificationsInitializedRef.current = false;
     setNotificationToast(null);
+    setOnboardingDismissed(false);
   }, [session?.id]);
 
   useEffect(() => {
@@ -2594,9 +2964,76 @@ export default function App() {
     currentWorkflowRole === "owner" || Boolean(session?.permissions?.includes("orders.create")) || Boolean(session?.permissions?.includes("order_forms.edit"));
   const canManageDeliveryWaiting = canSell;
   const canMergeReady = currentWorkflowRole === "owner" || Boolean(session?.permissions?.includes("orders.merge_ready"));
+  const canBroadcastAnnouncement = currentWorkflowRole === "owner" || Boolean(session?.permissions?.includes("notifications.broadcast")) || Boolean(session?.permissions?.includes("employees.manage"));
+  const openAnnouncementModal = async () => {
+    setAnnouncementOpen(true);
+    setAnnouncementError("");
+    setAnnouncementSuccess("");
+    setLanguageMenuOpen(false);
+    setProfileMenuOpen(false);
+    setNotificationMenuOpen(false);
+    try {
+      const [users, history] = await Promise.all([
+        api<Array<{ id: string; name: string; role: string }>>("/api/orders/notifications/recipients"),
+        api<Array<{ id: string; title: string; message: string; createdAt: string; createdBy: string; recipientCount: number }>>("/api/orders/notifications/history"),
+      ]);
+      setAnnouncementRecipients(users);
+      setAnnouncementHistory(history);
+    } catch {
+      // Ignore background fetch errors when opening modal
+    }
+  };
+  const sendAnnouncement = async (test = false) => {
+    setAnnouncementError("");
+    setAnnouncementSuccess("");
+    if (!test && (!announcementTitle.trim() || !announcementMessage.trim())) {
+      setAnnouncementError("Duyuru başlığı ve mesajı zorunludur.");
+      return;
+    }
+    if (!test && announcementTargetMode === "selected" && !announcementSelectedIds.length) {
+      setAnnouncementError("En az bir alıcı seçin.");
+      return;
+    }
+    setAnnouncementSending(true);
+    try {
+      const result = await api<{ recipients: number; pushed: number; paused?: boolean }>("/api/orders/notifications/broadcast", {
+        method: "POST",
+        body: JSON.stringify({
+          test,
+          title: announcementTitle,
+          message: announcementMessage,
+          recipientUserIds: !test && announcementTargetMode === "selected" ? announcementSelectedIds : [],
+        }),
+      });
+      if (result.paused) {
+        setAnnouncementSuccess("Bildirimler duraklatıldığı için gönderilmedi.");
+        return;
+      }
+      if (!test) {
+        setAnnouncementTitle("");
+        setAnnouncementMessage("");
+      }
+      setAnnouncementSuccess(`Duyuru ${result.recipients} kişiye gönderildi (${result.pushed} cihaz bildirimi).`);
+      const history = await api<Array<{ id: string; title: string; message: string; createdAt: string; createdBy: string; recipientCount: number }>>("/api/orders/notifications/history").catch(() => null);
+      if (history) setAnnouncementHistory(history);
+    } catch (err) {
+      setAnnouncementError(err instanceof Error ? err.message : "Duyuru gönderilemedi.");
+    } finally {
+      setAnnouncementSending(false);
+    }
+  };
   const mergeReadyGroups = useMemo(() => {
     const groups = new Map<string, Order[]>();
     for (const order of orders.filter((item) => item.status === "ready")) {
+      const key = readyMergeKey(order);
+      if (!key) continue;
+      groups.set(key, [...(groups.get(key) ?? []), order]);
+    }
+    return [...groups.values()].filter((items) => items.length >= 2);
+  }, [orders]);
+  const mergeNewGroups = useMemo(() => {
+    const groups = new Map<string, Order[]>();
+    for (const order of orders.filter((item) => item.status === "new")) {
       const key = readyMergeKey(order);
       if (!key) continue;
       groups.set(key, [...(groups.get(key) ?? []), order]);
@@ -2616,11 +3053,13 @@ export default function App() {
         body: JSON.stringify({
           orderIds: selected.map((order) => order.id),
           ...(warning ? { formStrategy: mergeFormStrategy } : {}),
+          mergeSameProducts,
         }),
       });
       setMergeReadySelection(null);
       setMergeReadyCheckedIds([]);
       setMergeFormStrategy("keep_separate");
+      setMergeSameProducts(false);
       await load();
       if (canViewApprovalForms) {
         api<Order[]>("/api/orders/approval-forms").then(setApprovalOrders).catch(() => undefined);
@@ -2639,6 +3078,8 @@ export default function App() {
   const canManageDays = currentWorkflowRole === "owner" || Boolean(session?.permissions?.includes("orders.days.manage"));
   const canManageTrash = currentWorkflowRole === "owner" || Boolean(session?.permissions?.includes("trash.manage"));
   const canViewStock = currentWorkflowRole === "owner" || ["products.view", "products.manage"]
+    .some((permission) => session?.permissions?.includes(permission));
+  const canManageCustomers = currentWorkflowRole === "owner" || canSell || ["counterparties.view", "counterparties.manage"]
     .some((permission) => session?.permissions?.includes(permission));
   const canOpenSettings = currentWorkflowRole === "owner" || [
     "company.view", "company.manage", "products.view", "products.manage",
@@ -2876,7 +3317,7 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (!session || pageTab !== "forms" || !canViewApprovalForms) return;
+    if (!session || (pageTab !== "forms" && pageTab !== "customers") || !canViewApprovalForms) return;
     api<Order[]>("/api/orders/approval-forms")
       .then(setApprovalOrders)
       .catch((cause) => setError(cause instanceof Error ? cause.message : "Sipariş formları yüklenemedi."));
@@ -2912,7 +3353,7 @@ export default function App() {
   const activeOrderCount = orders.filter((o) => !["delivered", "cancelled", "fulfilled"].includes(o.status)).length;
   const waitingOpenCount = deliveryWaiting.filter((record) => record.status !== "completed").length;
   const loanOutstandingCount = loanDocuments.filter((document) => ["loan_purchase", "loan_lend"].includes(document.type) && document.lines.some((line) => Number(line.loanOutstanding ?? 0) > 0 || Number(line.loanOutstandingRollCount ?? 0) > 0)).length;
-  const currentTabTitle = pageTab === "board" ? text.workflowTab : pageTab === "forms" ? text.approvalFormsTab : pageTab === "days" ? text.daysTab : pageTab === "stock" ? "Stok" : text.title;
+  const currentTabTitle = pageTab === "board" ? text.workflowTab : pageTab === "forms" ? text.approvalFormsTab : pageTab === "customers" ? "Müşteriler & Fiyat Teklifleri" : pageTab === "days" ? text.daysTab : pageTab === "stock" ? "Stok" : text.title;
 
   const renderSidebarNav = () => {
     const collapsed = sidebarCollapsed;
@@ -2949,6 +3390,18 @@ export default function App() {
             >
               <FileText aria-hidden="true" />
               {!collapsed && <span>{text.approvalFormsTab}</span>}
+            </button>
+          )}
+          {canManageCustomers && (
+            <button
+              type="button"
+              className={`order-sidebar-item ${pageTab === "customers" ? "active" : ""}`}
+              title={collapsed ? "Müşteriler" : undefined}
+              onClick={() => setPageTab("customers")}
+            >
+              <Building2 aria-hidden="true" />
+              {!collapsed && <span>Müşteriler</span>}
+              {customers.length > 0 && <b className="order-sidebar-badge">{customers.length}</b>}
             </button>
           )}
           {canViewDays && (
@@ -3162,6 +3615,20 @@ export default function App() {
               <span className="mobile-control-label">{isDark ? "Dark" : "Light"}</span>
             </button>
 
+            {canBroadcastAnnouncement && (
+              <button
+                type="button"
+                onClick={() => void openAnnouncementModal()}
+                className={`mobile-header-control relative inline-flex h-11 w-11 items-center justify-center rounded-xl border transition ${isDark ? "glass-control-dark border-white/10 hover:bg-white/10" : "glass-control border-white/70 hover:bg-white/75"}`}
+                title="Duyuru gönder"
+                aria-label="Duyuru gönder"
+              >
+                <span className="arix-header-icon" aria-hidden="true">
+                  <Megaphone />
+                </span>
+              </button>
+            )}
+
             {/* Approval notifications */}
             <div className="relative">
               <button
@@ -3272,15 +3739,31 @@ export default function App() {
                         <div
                           className={`truncate text-xs ${isDark ? "text-slate-400" : "text-slate-500"}`}
                         >
-                          {session.role}
+                          {session.username ? `@${session.username} · ` : ""}{session.role}
                         </div>
+                        {session.email && (
+                          <div className={`truncate text-[11px] ${isDark ? "text-slate-400" : "text-slate-500"}`}>
+                            {session.email} {session.emailVerified ? "✓" : ""}
+                          </div>
+                        )}
                       </div>
                     </div>
                   </div>
                   <button
                     type="button"
+                    onClick={() => {
+                      setProfileMenuOpen(false);
+                      setAccountProfileOpen(true);
+                    }}
+                    className={`mt-2 flex h-10 w-full items-center justify-center gap-2 rounded-xl text-sm font-semibold ${isDark ? "text-slate-200 hover:bg-white/10" : "text-slate-700 hover:bg-slate-100"}`}
+                  >
+                    <UserRound size={15} />
+                    <span>Profilim & Şifre Yenile</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => void logout()}
-                    className={`mt-2 flex h-10 w-full items-center justify-center rounded-xl text-sm font-semibold ${isDark ? "text-rose-200 hover:bg-rose-400/10" : "text-rose-600 hover:bg-rose-50"}`}
+                    className={`mt-1 flex h-10 w-full items-center justify-center rounded-xl text-sm font-semibold ${isDark ? "text-rose-200 hover:bg-rose-400/10" : "text-rose-600 hover:bg-rose-50"}`}
                   >
                     {text.logout}
                   </button>
@@ -3476,10 +3959,15 @@ export default function App() {
                   onOpen={setActiveOrder}
                   language={language}
                   onOpenContextMenu={handleOpenContextMenu}
-                  onMerge={status === "ready" && canMergeReady && mergeReadyGroups.length ? (group) => {
-                    setMergeReadySelection(group);
-                    setMergeReadyCheckedIds([]);
-                  } : undefined}
+                  onMerge={
+                    (status === "ready" && canMergeReady && mergeReadyGroups.length)
+                    || (status === "new" && (canMergeReady || canSell) && mergeNewGroups.length)
+                      ? (group) => {
+                          setMergeReadySelection(group);
+                          setMergeReadyCheckedIds([]);
+                        }
+                      : undefined
+                  }
                 />
               ))}
             </section>
@@ -3515,6 +4003,27 @@ export default function App() {
               setActiveApprovalOrder(selectedOrder);
             }
           }} />
+        ) : pageTab === "customers" ? (
+          <CustomersManagementPage
+            customers={customers}
+            products={products}
+            orders={orders}
+            approvalOrders={approvalOrders}
+            session={session}
+            printSettings={printSettings}
+            language={language}
+            onReload={loadSupportingData}
+            onOpenOrder={(order) => {
+              setActiveOrder(order);
+            }}
+            onOpenForm={(order) => {
+              setApprovalEntrySource("forms");
+              setApprovalPreviewOnly(false);
+              setApprovalSingleDocument(false);
+              setApprovalEditorIntent("view");
+              setActiveApprovalOrder(order);
+            }}
+          />
         ) : pageTab === "days" ? (
           <DailyArchive
             groups={deliveredByDay}
@@ -3646,47 +4155,125 @@ export default function App() {
       </div>
       </div>
 
-      <div className="order-view-tabs mobile-only-view-tabs" role="tablist">
-        <button
-          className={pageTab === "board" ? "active" : ""}
-          onClick={() => setPageTab("board")}
-        >
-          <ListChecks aria-hidden="true" /><span>Siparişler</span>
-        </button>
-        {canViewApprovalForms && (
-          <button
-            className={pageTab === "forms" ? "active" : ""}
-            onClick={() => setPageTab("forms")}
-          >
-            <FileText aria-hidden="true" /><span>Formlar</span>
-          </button>
-        )}
-        {canSell && (
-          <button
-            type="button"
-            className="mobile-bottom-create-btn"
-            onClick={() => setCreateOpen(true)}
-            aria-label={text.create}
-            title={text.create}
-          >
-            <Plus aria-hidden="true" />
-          </button>
-        )}
-        {canViewDays && (
-          <button
-            className={pageTab === "days" ? "active" : ""}
-            onClick={() => setPageTab("days")}
-          >
-            <CalendarDays aria-hidden="true" /><span>Raporlar</span>
-          </button>
-        )}
-        {canViewStock && (
-          <button
-            className={pageTab === "stock" ? "active" : ""}
-            onClick={() => setPageTab("stock")}
-          >
-            <Layers3 aria-hidden="true" /><span>Stok</span>
-          </button>
+      {mobileDockExpanded && (
+        <div
+          className="mobile-expandable-dock-backdrop"
+          onClick={() => setMobileDockExpanded(false)}
+          aria-hidden="true"
+        />
+      )}
+      <div
+        className={`order-view-tabs mobile-only-view-tabs ${mobileDockExpanded ? "is-expanded" : ""}`}
+        role="tablist"
+        onTouchStart={(event) => {
+          mobileDockTouchStartYRef.current = event.touches[0]?.clientY ?? null;
+        }}
+        onTouchEnd={(event) => {
+          const startY = mobileDockTouchStartYRef.current;
+          const endY = event.changedTouches[0]?.clientY;
+          mobileDockTouchStartYRef.current = null;
+          if (startY === null || typeof endY !== "number") return;
+          const deltaY = startY - endY;
+          if (deltaY > 24) setMobileDockExpanded(true);
+          else if (deltaY < -24) setMobileDockExpanded(false);
+        }}
+      >
+        {!mobileDockExpanded ? (
+          <>
+            <button
+              className={pageTab === "board" ? "active" : ""}
+              onClick={() => setPageTab("board")}
+            >
+              <ListChecks aria-hidden="true" /><span>Siparişler</span>
+            </button>
+            {canViewApprovalForms && (
+              <button
+                className={pageTab === "forms" ? "active" : ""}
+                onClick={() => setPageTab("forms")}
+              >
+                <FileText aria-hidden="true" /><span>Formlar</span>
+              </button>
+            )}
+            {canSell && (
+              <button
+                type="button"
+                className="mobile-bottom-create-btn"
+                onClick={() => setCreateOpen(true)}
+                aria-label={text.create}
+                title={text.create}
+              >
+                <Plus aria-hidden="true" />
+              </button>
+            )}
+            {canViewDays && (
+              <button
+                className={pageTab === "days" ? "active" : ""}
+                onClick={() => setPageTab("days")}
+              >
+                <CalendarDays aria-hidden="true" /><span>Raporlar</span>
+              </button>
+            )}
+            {canViewStock && (
+              <button
+                className={pageTab === "stock" ? "active" : ""}
+                onClick={() => setPageTab("stock")}
+              >
+                <Layers3 aria-hidden="true" /><span>Stok</span>
+              </button>
+            )}
+          </>
+        ) : (
+          <div className="mobile-dock-3x3-grid">
+            <button
+              className={pageTab === "board" ? "active" : ""}
+              onClick={() => { setPageTab("board"); setMobileDockExpanded(false); }}
+            >
+              <ListChecks aria-hidden="true" /><span>Siparişler</span>
+            </button>
+            {canViewApprovalForms && (
+              <button
+                className={pageTab === "forms" ? "active" : ""}
+                onClick={() => { setPageTab("forms"); setMobileDockExpanded(false); }}
+              >
+                <FileText aria-hidden="true" /><span>Formlar</span>
+              </button>
+            )}
+            {canManageCustomers && (
+              <button
+                className={pageTab === "customers" ? "active" : ""}
+                onClick={() => { setPageTab("customers"); setMobileDockExpanded(false); }}
+              >
+                <Building2 aria-hidden="true" /><span>Müşteriler</span>
+              </button>
+            )}
+            {canViewDays && (
+              <button
+                className={pageTab === "days" ? "active" : ""}
+                onClick={() => { setPageTab("days"); setMobileDockExpanded(false); }}
+              >
+                <CalendarDays aria-hidden="true" /><span>Raporlar</span>
+              </button>
+            )}
+            {canSell && (
+              <button
+                type="button"
+                className="mobile-bottom-create-btn"
+                onClick={() => { setMobileDockExpanded(false); setCreateOpen(true); }}
+                aria-label={text.create}
+                title={text.create}
+              >
+                <Plus aria-hidden="true" />
+              </button>
+            )}
+            {canViewStock && (
+              <button
+                className={pageTab === "stock" ? "active" : ""}
+                onClick={() => { setPageTab("stock"); setMobileDockExpanded(false); }}
+              >
+                <Layers3 aria-hidden="true" /><span>Stok</span>
+              </button>
+            )}
+          </div>
         )}
       </div>
 
@@ -3725,6 +4312,7 @@ export default function App() {
           products={products}
           session={session}
           customers={customers}
+          existingNewOrders={orders.filter((item) => ["new", "preparing"].includes(item.status) && !item.archivedAt && !item.isLoanReturn && !item.isDeferredDelivery)}
           draftKey={`arix-order-draft:${session.id}`}
           preset={createOrderPreset ?? undefined}
           language={language}
@@ -3738,16 +4326,54 @@ export default function App() {
         />
       )}
 
+      {(accountProfileOpen || ((session.onboardingRequired || session.passwordChangeRequired || !session.passwordEnabled || !session.emailVerified) && !onboardingDismissed)) && (
+        <AccountProfileModal
+          session={session}
+          isOnboarding={Boolean(session.onboardingRequired || session.passwordChangeRequired || !session.passwordEnabled || !session.emailVerified)}
+          onClose={() => {
+            setOnboardingDismissed(true);
+            setAccountProfileOpen(false);
+          }}
+          onSaved={(updatedSession) => {
+            setSession(updatedSession);
+          }}
+        />
+      )}
+
       {mergeReadySelection && (
-        <Modal title="Hazır siparişleri birleştir" subtitle={`${mergeReadySelection[0].customerName} · ${mergeReadySelection.length} hazır siparişten birleştirilecekleri seçin.`} onClose={() => {
+        <Modal title={mergeReadySelection[0]?.status === "new" ? "Yeni siparişleri birleştir" : "Hazır siparişleri birleştir"} subtitle={`${mergeReadySelection[0].customerName} · ${mergeReadySelection.length} ${mergeReadySelection[0]?.status === "new" ? "yeni" : "hazır"} siparişten birleştirilecekleri seçin.`} onClose={() => {
           if (mergeReadyBusy) return;
           setMergeReadyError("");
           setMergeReadySelection(null);
           setMergeReadyCheckedIds([]);
           setMergeFormStrategy("keep_separate");
+          setMergeSameProducts(false);
         }}>
           <div className="merge-ready-groups">
               {mergeReadyError && <div className="error" role="alert">{mergeReadyError}</div>}
+              {(() => {
+                const selectedOrders = mergeReadySelection.filter((order) => mergeReadyCheckedIds.includes(order.id));
+                const seenKeys = new Set<string>();
+                let hasSameProducts = false;
+                for (const ord of selectedOrders) {
+                  for (const item of ord.items || []) {
+                    const idPart = item.productId != null ? `id:${item.productId}` : `name:${String(item.productCode || "").trim().toLocaleUpperCase("tr")}|${String(item.productName || "").trim().toLocaleUpperCase("tr")}`;
+                    const key = `${idPart}|${String(item.unit || "mt").trim().toLowerCase()}|${item.cutAllowanceApplied ? "cut" : "std"}`;
+                    if (seenKeys.has(key)) { hasSameProducts = true; break; }
+                    seenKeys.add(key);
+                  }
+                  if (hasSameProducts) break;
+                }
+                return hasSameProducts ? (
+                  <label className={`defer-delivery-document-policy ${mergeSameProducts ? "selected" : ""}`} style={{ display: "flex", alignItems: "flex-start", gap: "10px", padding: "10px 12px", borderRadius: "12px", border: "1px solid var(--line, #e2e8f0)", cursor: "pointer", marginBottom: 0 }}>
+                    <input type="checkbox" checked={mergeSameProducts} onChange={(e) => setMergeSameProducts(e.target.checked)} style={{ marginTop: "3px" }} />
+                    <span>
+                      <b style={{ display: "block", fontSize: "13px" }}>Aynı ürünleri tek satırda birleştir</b>
+                      <small style={{ color: "#64748b", fontSize: "11.5px" }}>Seçilen siparişlerdeki aynı ürün ve birime sahip satırların metre ve rulo toplamlarını birleştirir.</small>
+                    </span>
+                  </label>
+                ) : null;
+              })()}
               {Boolean(selectedMergeFormWarning) && (
                 <fieldset className="defer-delivery-document-policy">
                   <legend>Sipariş formu birleştirme tercihi</legend>
@@ -3772,7 +4398,7 @@ export default function App() {
                   <span className="merge-ready-summary-icon"><Layers3 aria-hidden="true" /></span>
                   <span>
                     <strong>{mergeReadyCheckedIds.length} sipariş seçildi</strong>
-                    <small>{mergeReadyCheckedIds.length < 2 ? "Birleştirmek için en az iki sipariş seçin." : "Seçilen siparişler tek teslimatta birleştirilecek."}</small>
+                    <small>{mergeReadyCheckedIds.length < 2 ? "Birleştirmek için en az iki sipariş seçin." : mergeReadySelection[0]?.status === "new" ? "Seçilen yeni siparişler tek siparişte birleştirilecek." : "Seçilen siparişler tek teslimatta birleştirilecek."}</small>
                   </span>
                 </div>
                 <button type="button" className="primary" disabled={mergeReadyBusy || mergeReadyCheckedIds.length < 2} onClick={() => void mergeReadyOrders(mergeReadySelection.filter((order) => mergeReadyCheckedIds.includes(order.id)))}>Seçilenleri birleştir</button>
@@ -4025,6 +4651,7 @@ export default function App() {
           onOrderAction={handleContextOrderAction}
           permissions={{
             edit: currentWorkflowRole === "owner" || Boolean(session?.permissions?.includes("orders.edit")),
+            deliveryMethod: currentWorkflowRole === "owner" || Boolean(session?.permissions?.includes("orders.edit")) || Boolean(session?.permissions?.includes("orders.deliver")) || Boolean(session?.permissions?.includes("orders.prepare")) || Boolean(session?.permissions?.includes("orders.create")),
             prepare: currentWorkflowRole === "owner" || currentWorkflowRole === "warehouse" || Boolean(session?.permissions?.includes("orders.prepare")),
             deliver: currentWorkflowRole === "owner" || Boolean(session?.permissions?.includes("orders.deliver")),
             documents: currentWorkflowRole === "owner" || Boolean(session?.permissions?.includes("documents.create")) || Boolean(session?.permissions?.includes("documents.edit")) || Boolean(session?.permissions?.includes("order_forms.edit")),
@@ -4056,6 +4683,267 @@ export default function App() {
             <div className="modal-actions">
               <button type="button" className="secondary" disabled={quickNoteBusy} onClick={() => setQuickNoteOrder(null)}>Vazgeç</button>
               <button type="button" className="primary" disabled={quickNoteBusy} onClick={() => void saveQuickNote()}>{quickNoteBusy ? "Kaydediliyor…" : "Notu kaydet"}</button>
+            </div>
+          </div>
+        </Modal>
+      )}
+      {announcementOpen && (
+        <Modal
+          title="Duyuru gönder"
+          subtitle="Tüm ekibe veya seçtiğiniz kişilere anlık duyuru gönderin."
+          onClose={() => !announcementSending && setAnnouncementOpen(false)}
+        >
+          <div className="form-stack">
+            <div className="announcement-target-pills" role="radiogroup" aria-label="Duyuru alıcıları">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={announcementTargetMode === "all"}
+                className={announcementTargetMode === "all" ? "active" : ""}
+                onClick={() => setAnnouncementTargetMode("all")}
+              >
+                Herkes (Tüm ekip)
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={announcementTargetMode === "selected"}
+                className={announcementTargetMode === "selected" ? "active" : ""}
+                onClick={() => setAnnouncementTargetMode("selected")}
+              >
+                Belirli kişiler ({announcementSelectedIds.length})
+              </button>
+            </div>
+            {announcementTargetMode === "selected" && (
+              <div className="announcement-recipient-list">
+                {announcementRecipients.map((person) => {
+                  const selected = announcementSelectedIds.includes(person.id);
+                  return (
+                    <button
+                      key={person.id}
+                      type="button"
+                      className={`announcement-recipient-chip${selected ? " active" : ""}`}
+                      onClick={() => setAnnouncementSelectedIds((current) => (
+                        current.includes(person.id)
+                          ? current.filter((id) => id !== person.id)
+                          : [...current, person.id]
+                      ))}
+                    >
+                      <span>{person.name}</span>
+                      <small>{person.role}</small>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            <div className="announcement-templates-box">
+              <span className="announcement-templates-label">Hazır şablonlar</span>
+              <div className="announcement-templates-pills">
+                {ANNOUNCEMENT_TEMPLATES.map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    className={announcementTitle === tpl.title && announcementMessage === tpl.message ? "active" : ""}
+                    onClick={() => {
+                      setAnnouncementTitle(tpl.title);
+                      setAnnouncementMessage(tpl.message);
+                      setAnnouncementError("");
+                      setAnnouncementSuccess("");
+                    }}
+                  >
+                    {tpl.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <label className="field">
+              <span>Duyuru başlığı</span>
+              <input
+                value={announcementTitle}
+                maxLength={100}
+                onChange={(event) => setAnnouncementTitle(event.target.value)}
+                placeholder="Örn. Araç yükleme saatleri / Genel duyuru"
+              />
+            </label>
+            <label className="field">
+              <span>Duyuru mesajı</span>
+              <textarea
+                value={announcementMessage}
+                maxLength={500}
+                onChange={(event) => setAnnouncementMessage(event.target.value)}
+                placeholder="Duyuru metnini yazın"
+                rows={3}
+              />
+            </label>
+            {announcementError && <p className="form-error">{announcementError}</p>}
+            {announcementSuccess && <p className="form-success">{announcementSuccess}</p>}
+            <div className="modal-actions">
+              {announcementTargetMode === "all" && (
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={announcementSending}
+                  onClick={() => void sendAnnouncement(true)}
+                >
+                  Herkese test gönder
+                </button>
+              )}
+              <button
+                type="button"
+                className="primary"
+                disabled={
+                  announcementSending
+                  || !announcementTitle.trim()
+                  || !announcementMessage.trim()
+                  || (announcementTargetMode === "selected" && !announcementSelectedIds.length)
+                }
+                onClick={() => void sendAnnouncement(false)}
+              >
+                {announcementSending ? "Gönderiliyor…" : "Duyuruyu gönder"}
+              </button>
+            </div>
+            {announcementHistory.length > 0 && (
+              <div className="notification-history-panel">
+                <header>
+                  <div><b>Son duyuru ve bildirimler</b></div>
+                </header>
+                <div className="notification-history-list">
+                  {announcementHistory.slice(0, 8).map((entry) => (
+                    <div className="notification-history-item" key={entry.id}>
+                      <div className="notification-history-main">
+                        <b>{entry.title}</b>
+                        <span>{entry.message}</span>
+                        <small>{new Date(entry.createdAt).toLocaleString("tr-TR")} · Gönderen: {entry.createdBy}</small>
+                      </div>
+                      <span className="notification-history-count">{entry.recipientCount} kişi</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </Modal>
+      )}
+      {quickDeliveryMethodOrder && (
+        <Modal
+          title="Teslim şeklini değiştir"
+          subtitle={`${quickDeliveryMethodOrder.number} · ${quickDeliveryMethodOrder.customerName}`}
+          onClose={() => !quickDeliveryMethodBusy && setQuickDeliveryMethodOrder(null)}
+        >
+          <div className="form-stack">
+            <DeliveryMethodPicker value={quickDeliveryMethod} onChange={setQuickDeliveryMethod} />
+            {quickDeliveryMethodError && <p className="form-error">{quickDeliveryMethodError}</p>}
+            <div className="modal-actions">
+              <button type="button" className="secondary" disabled={quickDeliveryMethodBusy} onClick={() => setQuickDeliveryMethodOrder(null)}>Vazgeç</button>
+              <button type="button" className="primary" disabled={quickDeliveryMethodBusy} onClick={() => void saveQuickDeliveryMethod()}>{quickDeliveryMethodBusy ? "Kaydediliyor…" : "Kaydet"}</button>
+            </div>
+          </div>
+        </Modal>
+      )}
+      {quickAppendOrder && (
+        <Modal
+          title="+ Ek ürün ekle"
+          subtitle={`${quickAppendOrder.number} · ${quickAppendOrder.customerName}`}
+          onClose={() => !quickAppendBusy && setQuickAppendOrder(null)}
+        >
+          <div className="form-stack">
+            <label className="field">
+              <span>Eklenecek ürün (kod veya ürün adı yazın)</span>
+              <input
+                list="quick-append-catalog-list"
+                value={quickAppendProductQuery}
+                onChange={(e) => setQuickAppendProductQuery(e.target.value)}
+                placeholder="Örn. ERSA 025 veya Soft Touch"
+                autoFocus
+              />
+              <datalist id="quick-append-catalog-list">
+                {products.map((p) => (
+                  <option key={p.id} value={`${p.code || p.sku || ""} · ${p.name}`} />
+                ))}
+              </datalist>
+            </label>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+              <label className="field">
+                <span>Rulo sayısı</span>
+                <input type="number" min="0" step="1" value={quickAppendRolls} onChange={(e) => setQuickAppendRolls(e.target.value)} placeholder="Örn. 2" />
+              </label>
+              <label className="field">
+                <span>Metre (opsiyonel)</span>
+                <input type="number" min="0" step="0.01" value={quickAppendMeters} onChange={(e) => setQuickAppendMeters(e.target.value)} placeholder="Bilmiyorsanız boş bırakın" />
+              </label>
+            </div>
+            {quickAppendError && <p className="form-error">{quickAppendError}</p>}
+            <div className="modal-actions">
+              <button type="button" className="secondary" disabled={quickAppendBusy} onClick={() => setQuickAppendOrder(null)}>Vazgeç</button>
+              <button type="button" className="primary" disabled={quickAppendBusy} onClick={() => void saveQuickAppend()}>
+                {quickAppendBusy ? "Ekleniyor…" : "Siparişe ekle (EK ÜRÜN)"}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+      {quickSwapOrder && (
+        <Modal
+          title="Ürün değiştir / çıkar"
+          subtitle={`${quickSwapOrder.number} · ${quickSwapOrder.customerName}`}
+          onClose={() => !quickSwapBusy && setQuickSwapOrder(null)}
+        >
+          <div className="form-stack">
+            <label className="field">
+              <span>Değiştirilecek / çıkarılacak ürün</span>
+              <select
+                value={quickSwapSourceIndex}
+                onChange={(e) => {
+                  const idx = Number(e.target.value);
+                  setQuickSwapSourceIndex(idx);
+                  const it = quickSwapOrder.items[idx];
+                  setQuickSwapRolls(it?.orderedRollCount ? String(it.orderedRollCount) : "");
+                }}
+              >
+                {quickSwapOrder.items.map((item, idx) => (
+                  <option key={`${item.productId || item.productCode}-${idx}`} value={idx}>
+                    {item.productCode ? `${item.productCode} · ` : ""}{item.productName} ({orderedQuantityLabel(item)})
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>Yerine geçecek ürün (yalnız çıkarmak için boş bırakın)</span>
+              <input
+                list="quick-swap-catalog-list"
+                value={quickSwapTargetQuery}
+                onChange={(e) => setQuickSwapTargetQuery(e.target.value)}
+                placeholder="Yeni ürün kodu/adı yazın (örn. ERSA 025) veya boş bırakın"
+              />
+              <datalist id="quick-swap-catalog-list">
+                {products.map((p) => (
+                  <option key={p.id} value={`${p.code || p.sku || ""} · ${p.name}`} />
+                ))}
+              </datalist>
+            </label>
+            {quickSwapTargetQuery.trim() !== "" && (
+              <label className="field">
+                <span>Rulo sayısı (mevcut satırdan alınır, gerekirse değiştirin)</span>
+                <input type="number" min="0" step="1" value={quickSwapRolls} onChange={(e) => setQuickSwapRolls(e.target.value)} />
+              </label>
+            )}
+            <label className="field">
+              <span>Değişiklik nedeni</span>
+              <input value={quickSwapReason} onChange={(e) => setQuickSwapReason(e.target.value)} placeholder="Örn. 026 yerine 025 istendi" />
+            </label>
+            {(quickSwapOrder.approvalForm?.status === "approved" || quickSwapOrder.approvalForm?.exportDocuments?.proforma?.status === "approved")
+              && (currentWorkflowRole === "owner" || Boolean(session?.permissions?.includes("order_forms.reject_approved"))) && (
+              <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, fontWeight: 600 }}>
+                <input type="checkbox" checked={quickSwapReviseForm} onChange={(e) => setQuickSwapReviseForm(e.target.checked)} />
+                <span>Onaylı formu ({quickSwapOrder.approvalForm?.number}) geçmişe alıp tekrar onaya gönder</span>
+              </label>
+            )}
+            {quickSwapError && <p className="form-error">{quickSwapError}</p>}
+            <div className="modal-actions">
+              <button type="button" className="secondary" disabled={quickSwapBusy} onClick={() => setQuickSwapOrder(null)}>Vazgeç</button>
+              <button type="button" className="primary" disabled={quickSwapBusy} onClick={() => void saveQuickSwap()}>
+                {quickSwapBusy ? "Uygulanıyor…" : quickSwapTargetQuery.trim() ? "Ürünü değiştir & depoya bildir" : "Ürünü çıkar & depoya bildir"}
+              </button>
             </div>
           </div>
         </Modal>
@@ -4152,14 +5040,28 @@ function LoanProductDetail({ entry, orders, onClose, onReturn, onReceiveBack }: 
 
 function LoanProductsPage({ documents, orders, onOpen }: { documents: StockDocument[]; orders: Order[]; onOpen: (entry: LoanEntry) => void }) {
   const [tab, setTab] = useState<"borrowed" | "lent">("borrowed");
+  const [search, setSearch] = useState("");
   const loans: LoanEntry[] = documents.filter((document) => document.type === "loan_purchase" || document.type === "loan_lend").map((document) => ({ document, lines: document.lines.filter((line) => Number(line.loanOutstanding ?? 0) > 0 || Number(line.loanOutstandingRollCount ?? 0) > 0) })).filter(({ lines }) => lines.length > 0);
   const borrowed = loans.filter(({ document }) => document.type === "loan_purchase");
   const lent = loans.filter(({ document }) => document.type === "loan_lend");
-  const visibleLoans = tab === "borrowed" ? borrowed : lent;
+  const query = search.trim().toLocaleLowerCase("tr");
+  const visibleLoans = (tab === "borrowed" ? borrowed : lent).filter(({ document, lines }) => {
+    if (!query) return true;
+    return `${document.counterparty || ""} ${document.documentNumber} ${lines.map((l) => `${l.productCode || ""} ${l.productName}`).join(" ")}`
+      .toLocaleLowerCase("tr")
+      .includes(query);
+  });
   const loanGroups = [...visibleLoans.reduce((groups, loan) => { const key = String(loan.document.counterparty || "Firma belirtilmemiş").trim().toLocaleLowerCase("tr"); const current = groups.get(key) || { counterparty: loan.document.counterparty || "Firma belirtilmemiş", loans: [] as LoanEntry[] }; current.loans.push(loan); groups.set(key, current); return groups; }, new Map<string, { counterparty: string; loans: LoanEntry[] }>()).values()];
   if (!loans.length) return <div className="inactive-orders-empty"><HandCoins aria-hidden="true" /><b>Açık borç ürün yok</b><small>Borç alındığında veya verildiğinde açık bakiye burada izlenir.</small></div>;
   return <section className="loan-products-workspace delivery-waiting-panel-content">
-    <div className="delivery-waiting-panel-summary loan-products-summary"><div><HandCoins aria-hidden="true" /><span><b>{visibleLoans.length}</b> açık borç belgesi</span><span><b>{visibleLoans.reduce((sum, loan) => sum + loan.lines.length, 0)}</b> ürün</span></div><p>Bir kartı açarak borç bakiyesini ve hareketini yönetin.</p></div>
+    <div className="delivery-waiting-panel-summary loan-products-summary">
+      <div><HandCoins aria-hidden="true" /><span><b>{visibleLoans.length}</b> açık borç belgesi</span><span><b>{visibleLoans.reduce((sum, loan) => sum + loan.lines.length, 0)}</b> ürün</span></div>
+      <label className="stock-modern-search delivery-waiting-search">
+        <Search aria-hidden="true" />
+        <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Firma, belge no veya ürün ara…" />
+        {search && <button type="button" className="stock-search-clear" onClick={() => setSearch("")} aria-label="Temizle"><X aria-hidden="true" /></button>}
+      </label>
+    </div>
     <nav className="loan-products-tabs" aria-label="Borç ürün türü"><button type="button" className={tab === "borrowed" ? "active" : ""} onClick={() => setTab("borrowed")}><HandCoins className="loan-direction-icon loan-direction-in" aria-hidden="true" /> Aldıklarımız <span>{borrowed.length}</span></button><button type="button" className={tab === "lent" ? "active" : ""} onClick={() => setTab("lent")}><HandCoins className="loan-direction-icon loan-direction-out" aria-hidden="true" /> Verdiklerimiz <span>{lent.length}</span></button></nav>
     {loanGroups.length ? <div className="delivery-customer-groups">{loanGroups.map((group) => <section className="delivery-customer-group" key={group.counterparty}><header><span><Building2 aria-hidden="true" /></span><div><b>{group.counterparty}</b><small>{tab === "borrowed" ? "Alınan borç ürün kayıtları" : "Verilen borç ürün kayıtları"}</small></div><strong>{group.loans.length} belge</strong></header><div className="delivery-waiting-grid">{group.loans.map((entry) => {
       const { document, lines } = entry; const isLent = document.type === "loan_lend"; const progress = loanProgress(document, lines, orders); const whole = progress.totalQuantity || progress.totalRolls; const delivered = progress.deliveredQuantity || progress.deliveredRolls; const active = progress.activeQuantity || progress.activeRolls; const deliveredWidth = whole ? Math.min(100, Math.max(0, delivered / whole * 100)) : 0; const activeWidth = whole ? Math.min(100 - deliveredWidth, Math.max(0, active / whole * 100)) : 0;
@@ -4196,9 +5098,18 @@ function deliveryBalanceProgress(item: DeliveryWaitingItem) {
   return { delivered: deliveredPercent, active: activePercent };
 }
 
-function DeliveryWaitingPage({ records, onOpen, language }: { records: DeliveryWaiting[]; onOpen: (record: DeliveryWaiting, groupId: string) => void; language: Language }) {
+function DeliveryWaitingPage({ records, onOpen }: { records: DeliveryWaiting[]; onOpen: (record: DeliveryWaiting, groupId: string) => void; language: Language }) {
+  const [search, setSearch] = useState("");
   const openRecords = records.filter((record) => record.status !== "completed");
-  const cards = openRecords.flatMap((record) => deliveryWaitingGroups(record.items).map((group) => ({ record, group })));
+  const query = search.trim().toLocaleLowerCase("tr");
+  const cards = openRecords
+    .flatMap((record) => deliveryWaitingGroups(record.items).map((group) => ({ record, group })))
+    .filter(({ record, group }) => {
+      if (!query) return true;
+      return `${record.customerName} ${record.number} ${group.label} ${group.items.map((i) => `${i.productCode || ""} ${i.productName}`).join(" ")}`
+        .toLocaleLowerCase("tr")
+        .includes(query);
+    });
   const customerGroups = [...cards.reduce((groups, card) => {
     const customerKey = card.record.customerName.trim().toLocaleLowerCase("tr");
     const current = groups.get(customerKey) || { customerName: card.record.customerName, cards: [] as typeof cards };
@@ -4207,7 +5118,14 @@ function DeliveryWaitingPage({ records, onOpen, language }: { records: DeliveryW
     return groups;
   }, new Map<string, { customerName: string; cards: typeof cards }>()).values()];
   return <section className="delivery-waiting-page delivery-waiting-panel-content">
-    <div className="delivery-waiting-panel-summary"><div><Truck aria-hidden="true" /><span><b>{cards.length}</b> bekleyen fatura</span><span><b>{openRecords.length}</b> müşteri</span></div><p>Bir kartı açarak kalan ürünleri ve teslimat geçmişini yönetin.</p></div>
+    <div className="delivery-waiting-panel-summary">
+      <div><Truck aria-hidden="true" /><span><b>{cards.length}</b> bekleyen fatura</span><span><b>{customerGroups.length}</b> müşteri</span></div>
+      <label className="stock-modern-search delivery-waiting-search">
+        <Search aria-hidden="true" />
+        <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Müşteri, fatura no veya ürün ara…" />
+        {search && <button type="button" className="stock-search-clear" onClick={() => setSearch("")} aria-label="Temizle"><X aria-hidden="true" /></button>}
+      </label>
+    </div>
     {cards.length ? <div className="delivery-customer-groups">
       {customerGroups.map((customerGroup) => <section className="delivery-customer-group" key={customerGroup.customerName}>
         <header><span><Building2 aria-hidden="true" /></span><div><b>{customerGroup.customerName}</b><small>Bekleyen teslimat faturaları</small></div><strong>{customerGroup.cards.length} fatura</strong></header>
@@ -4496,6 +5414,21 @@ function DeliveryWaitingDetail({ record, groupId, language, printSettings, onClo
   const [hasDespatch, setHasDespatch] = useState(false);
   const [approvalFormNumber, setApprovalFormNumber] = useState("");
   const [despatchNumber, setDespatchNumber] = useState("");
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [editQtyDraft, setEditQtyDraft] = useState("");
+  const [editRollDraft, setEditRollDraft] = useState("");
+
+  const activeGroupId = group?.id || groupId || "invoice";
+  const groupFormInfo = record.groupForms?.[activeGroupId];
+  const extDocInfo = record.externalDocuments?.[activeGroupId];
+  // Can edit/remove items if no order form exists, or if form is rejected, or if form is unsubmitted draft
+  const canEditWaitingItems = !extDocInfo?.hasApprovalForm && (
+    !groupFormInfo ||
+    !groupFormInfo.hasForm ||
+    groupFormInfo.status === "none" ||
+    groupFormInfo.status === "rejected" ||
+    (groupFormInfo.status === "draft" && !groupFormInfo.submittedForApproval)
+  );
 
   useEffect(() => () => {
     if (pdfPreview?.url) URL.revokeObjectURL(pdfPreview.url);
@@ -4572,6 +5505,57 @@ function DeliveryWaitingDetail({ record, groupId, language, printSettings, onClo
       onDeleted(record.id);
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Teslimat bekleyen kayıt silinemedi."); }
     finally { setBusy(false); }
+  };
+
+  const updateWaitingItem = async (item: DeliveryWaitingItem) => {
+    if (busy) return;
+    const nextQty = Number(editQtyDraft.replace(",", "."));
+    const nextRolls = Math.max(0, Math.trunc(Number(editRollDraft) || 0));
+    if (!(nextQty > 0 || nextRolls > 0)) {
+      setError("Metre veya rulo miktarından en az biri sıfırdan büyük olmalıdır.");
+      return;
+    }
+    setBusy(true); setError("");
+    try {
+      const updated = await api<DeliveryWaiting>(`/api/orders/delivery-waiting/${record.id}/items`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          groupId: activeGroupId,
+          waitingItemId: item.id,
+          action: "update",
+          quantity: nextQty > 0 ? nextQty : 0,
+          orderedRollCount: nextRolls,
+        }),
+      });
+      setEditingItemId(null);
+      onUpdated(updated);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Ürün miktarı güncellenemedi.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeWaitingItem = async (item: DeliveryWaitingItem) => {
+    if (busy) return;
+    if (!window.confirm(`${item.productCode ? `${item.productCode} · ` : ""}${item.productName} ürününü teslimat bekleyenlerden çıkarmak istiyor musunuz?`)) return;
+    setBusy(true); setError("");
+    try {
+      const updated = await api<DeliveryWaiting>(`/api/orders/delivery-waiting/${record.id}/items`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          groupId: activeGroupId,
+          waitingItemId: item.id,
+          action: "remove",
+        }),
+      });
+      if (editingItemId === item.id) setEditingItemId(null);
+      onUpdated(updated);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Ürün çıkarılamadı.");
+    } finally {
+      setBusy(false);
+    }
   };
 
   const printDeliveryWaiting = async () => {
@@ -4732,9 +5716,131 @@ function DeliveryWaitingDetail({ record, groupId, language, printSettings, onClo
             {hasDespatch && <label className="field"><span>İrsaliye no (isteğe bağlı)</span><input value={despatchNumber} onChange={(event) => setDespatchNumber(event.target.value)} placeholder="İrsaliye numarası" /></label>}
             <div><button type="button" className="secondary" disabled={busy} onClick={() => { const documents = record.externalDocuments?.[group?.id || groupId]; setHasApprovalForm(documents?.hasApprovalForm === true); setHasDespatch(documents?.hasDespatch === true); setApprovalFormNumber(documents?.approvalFormNumber || ""); setDespatchNumber(documents?.despatchNumber || ""); }}>Geri al</button><button type="button" className="primary" disabled={busy} onClick={() => void saveDocumentPolicy()}>{busy ? "Kaydediliyor…" : "Kaydet"}</button></div>
           </section>}
-          {detailView === "products" && !preparing && <section className="delivery-balance-table"><header><div><b>Ürün bakiyesi</b><span>Her ürünün güncel teslimat durumu</span></div><strong>{visibleItems.length} ürün</strong></header><section className="delivery-balance-group">
-            {visibleItems.map((item) => { const progress = deliveryBalanceProgress(item); return <article className="delivery-balance-row" key={item.id}><header><span><b>{item.productName}</b><small>{item.productCode || "—"}</small></span><em>{item.remainingQuantity > 0 || item.remainingRollCount > 0 ? "Bekliyor" : "Tamamlandı"}</em></header><div className="delivery-product-progress"><i className="delivered" style={{ width: `${progress.delivered}%` }} /><i className="active" style={{ width: `${progress.active}%` }} /></div><div className="delivery-product-metrics"><span className="total"><small>Toplam</small><b>{deliveryWaitingAmount(item.quantity, item.orderedRollCount)}</b></span><span className="active"><small>Aktif siparişte</small><b>{deliveryWaitingAmount(item.releasedQuantity, item.releasedRollCount)}</b></span><span className="delivered"><small>Teslim edildi</small><b>{deliveryWaitingAmount(item.deliveredQuantity, item.deliveredRollCount)}</b></span><span className="remaining"><small>Kalan</small><b>{deliveryWaitingAmount(item.remainingQuantity, item.remainingRollCount)}</b></span></div></article>; })}
-          </section></section>}
+          {detailView === "products" && !preparing && <section className="delivery-balance-table">
+            <header>
+              <div>
+                <b>Ürün bakiyesi</b>
+                <span>
+                  {canEditWaitingItems
+                    ? groupFormInfo?.status === "rejected"
+                      ? `Sipariş formu (${groupFormInfo.number || ""}) reddedildi · Ürün çıkarabilir veya metre (mt) değiştirebilirsiniz`
+                      : "Sipariş formu henüz onaylanmadı · Ürün çıkarabilir veya metre (mt) değiştirebilirsiniz"
+                    : `Sipariş formu (${groupFormInfo?.number || extDocInfo?.approvalFormNumber || "Onaylı"}) aktif olduğu için ürün/mt değişikliği kilitli (değişiklik için önce formu reddedin)`}
+                </span>
+              </div>
+              <strong>{visibleItems.length} ürün</strong>
+            </header>
+            <section className="delivery-balance-group">
+              {visibleItems.map((item) => {
+                const progress = deliveryBalanceProgress(item);
+                const isEditingThis = editingItemId === item.id;
+                const hasCommitted = item.releasedQuantity > 0.000001 || item.deliveredQuantity > 0.000001 || item.releasedRollCount > 0 || item.deliveredRollCount > 0;
+                return (
+                  <article className="delivery-balance-row" key={item.id}>
+                    <header>
+                      <span>
+                        <b>{item.productName}</b>
+                        <small>{item.productCode || "—"}</small>
+                      </span>
+                      <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                        {canEditWaitingItems && !isEditingThis && (
+                          <>
+                            <button
+                              type="button"
+                              className="secondary"
+                              style={{ height: "28px", padding: "0 10px", fontSize: "12px", display: "inline-flex", alignItems: "center", gap: "4px" }}
+                              disabled={busy}
+                              onClick={() => {
+                                setEditingItemId(item.id);
+                                setEditQtyDraft(String(item.quantity || ""));
+                                setEditRollDraft(String(item.orderedRollCount || ""));
+                              }}
+                              title="Metre (mt) veya rulo miktarını değiştir"
+                            >
+                              <Pencil size={13} aria-hidden="true" />
+                              <span>Mt / Rulo Değiştir</span>
+                            </button>
+                            {visibleItems.length > 1 && !hasCommitted && (
+                              <button
+                                type="button"
+                                className="danger-button"
+                                style={{ height: "28px", padding: "0 10px", fontSize: "12px", display: "inline-flex", alignItems: "center", gap: "4px" }}
+                                disabled={busy}
+                                onClick={() => void removeWaitingItem(item)}
+                                title="Bu ürünü teslimat bekleyenlerden çıkar"
+                              >
+                                <Trash2 size={13} aria-hidden="true" />
+                                <span>Ürünü Çıkar</span>
+                              </button>
+                            )}
+                          </>
+                        )}
+                        <em>{item.remainingQuantity > 0 || item.remainingRollCount > 0 ? "Bekliyor" : "Tamamlandı"}</em>
+                      </div>
+                    </header>
+
+                    {isEditingThis && canEditWaitingItems && (
+                      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-end", gap: "10px", padding: "10px 12px", marginTop: "6px", marginBottom: "6px", borderRadius: "10px", background: "var(--surface-soft, #f8fafc)", border: "1px solid var(--line, #cbd5e1)" }}>
+                        <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px", fontWeight: 600 }}>
+                          <span>Toplam Metre (mt)</span>
+                          <input
+                            type="number"
+                            min={Math.max(0, Number((item.releasedQuantity + item.deliveredQuantity).toFixed(3)))}
+                            step="0.01"
+                            value={editQtyDraft}
+                            onChange={(e) => setEditQtyDraft(e.target.value)}
+                            placeholder="Metre"
+                            style={{ width: "130px", height: "34px", padding: "0 10px", borderRadius: "8px", border: "1px solid var(--line, #cbd5e1)" }}
+                            autoFocus
+                          />
+                        </label>
+                        <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px", fontWeight: 600 }}>
+                          <span>Toplam Rulo</span>
+                          <input
+                            type="number"
+                            min={Math.max(0, item.releasedRollCount + item.deliveredRollCount)}
+                            step="1"
+                            value={editRollDraft}
+                            onChange={(e) => setEditRollDraft(e.target.value)}
+                            placeholder="Rulo"
+                            style={{ width: "110px", height: "34px", padding: "0 10px", borderRadius: "8px", border: "1px solid var(--line, #cbd5e1)" }}
+                          />
+                        </label>
+                        <div style={{ display: "flex", gap: "6px" }}>
+                          <button
+                            type="button"
+                            className="primary"
+                            style={{ height: "34px", padding: "0 14px", fontSize: "12.5px" }}
+                            disabled={busy}
+                            onClick={() => void updateWaitingItem(item)}
+                          >
+                            {busy ? "Kaydediliyor…" : "Kaydet"}
+                          </button>
+                          <button
+                            type="button"
+                            className="secondary"
+                            style={{ height: "34px", padding: "0 12px", fontSize: "12.5px" }}
+                            disabled={busy}
+                            onClick={() => setEditingItemId(null)}
+                          >
+                            Vazgeç
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="delivery-product-progress"><i className="delivered" style={{ width: `${progress.delivered}%` }} /><i className="active" style={{ width: `${progress.active}%` }} /></div>
+                    <div className="delivery-product-metrics">
+                      <span className="total"><small>Toplam</small><b>{deliveryWaitingAmount(item.quantity, item.orderedRollCount)}</b></span>
+                      <span className="active"><small>Aktif siparişte</small><b>{deliveryWaitingAmount(item.releasedQuantity, item.releasedRollCount)}</b></span>
+                      <span className="delivered"><small>Teslim edildi</small><b>{deliveryWaitingAmount(item.deliveredQuantity, item.deliveredRollCount)}</b></span>
+                      <span className="remaining"><small>Kalan</small><b>{deliveryWaitingAmount(item.remainingQuantity, item.remainingRollCount)}</b></span>
+                    </div>
+                  </article>
+                );
+              })}
+            </section>
+          </section>}
           {detailView === "deliveries" && <section className="delivery-release-history"><header><div><b>Bağlı teslimatlar</b><span>Aktife gönderilen ve tamamlanan partiler</span></div><strong>{relatedReleases.length} kayıt</strong></header>{relatedReleases.length ? relatedReleases.map((delivery) => {
             const items = delivery.items.filter((item) => deliveryReleaseMatchesItems(item, visibleItems));
             const delivered = Boolean(delivery.deliveredAt);
@@ -4784,7 +5890,7 @@ function BoardColumn({
       <div className="cards">
         {orders.length ? (
           orders.map((order) => {
-            const mergeKey = status === "ready" ? readyMergeKey(order) : "";
+            const mergeKey = (status === "ready" || status === "new") ? readyMergeKey(order) : "";
             const mergeGroup = mergeKey
               ? orders.filter((candidate) => readyMergeKey(candidate) === mergeKey)
               : [];
@@ -4804,6 +5910,8 @@ function BoardColumn({
                     status: order.status,
                     itemsCount: order.items?.length,
                     hasNote: Boolean(order.note?.trim()),
+                    isChangeCard: Boolean(order.isChangeCard),
+                    hasPendingChange: Boolean(order.pendingWarehouseChange),
                   },
                 }, { x: e.clientX, y: e.clientY });
               }}
@@ -4927,7 +6035,7 @@ function BoardColumn({
                 {order.status === "ready" && (order.hasPartialDelivery || order.audit?.some((entry) => entry.action === "partialDeliveryCreated")) && (
                   <div className="order-kind-badge partial-remaining"><b>Kısmi teslim · Kalan miktar</b></div>
                 )}
-                {order.status === "ready" && (
+                {(order.status === "ready" || order.status === "delivered") && (
                   <div className={`parent-order-link ${order.despatchReady ? "is-despatch-ready" : "is-despatch-pending"}`}>
                     <b>
                       {order.despatchReady
@@ -4938,7 +6046,7 @@ function BoardColumn({
                     </b>
                   </div>
                 )}
-                {order.status === "ready" && order.approvalForm && (
+                {(order.status === "ready" || order.status === "delivered") && order.approvalForm && (
                   <div className={`parent-order-link ${order.approvalForm.status === "approved" ? "is-form-approved" : "is-form-draft"}`}>
                     <b>{order.approvalForm.number} · {order.approvalForm.status === "approved" ? "Onaylı" : order.approvalForm.status === "rejected" ? "Reddedildi" : "Taslak"}</b>
                   </div>
@@ -4963,13 +6071,58 @@ function BoardColumn({
                     <b>Tekliften aktarıldı</b>
                   </div>
                 )}
+                {(() => {
+                  const todayIso = new Date().toLocaleDateString("en-CA");
+                  const carriedFromDate = order.rolloverHistory?.map((entry) => entry.fromDate).filter(Boolean).sort()[0]
+                    || (order.businessDate && order.businessDate < todayIso ? order.businessDate : "");
+                  return carriedFromDate ? (
+                    <div className="order-kind-badge carried-over">
+                      <b>Devreden · {new Date(`${carriedFromDate}T12:00:00`).toLocaleDateString("tr-TR")}</b>
+                    </div>
+                  ) : null;
+                })()}
+                {(() => {
+                  const deliveryLabel = formatDeliveryMethodLabel(order.deliveryMethod);
+                  return deliveryLabel ? (
+                    <div className="order-kind-badge delivery-method" title={deliveryLabel}>
+                      <b>{deliveryLabel}</b>
+                    </div>
+                  ) : null;
+                })()}
+                {order.isChangeCard && (
+                  <div className="order-kind-badge change-card">
+                    <b>DEĞİŞİKLİK KARTI</b>
+                  </div>
+                )}
+                {order.pendingWarehouseChange?.changeOrderNumber && (
+                  <div className="order-kind-badge pending-change" title={order.pendingWarehouseChange.summary}>
+                    <b>Değişiklik bekleniyor · {order.pendingWarehouseChange.changeOrderNumber}</b>
+                  </div>
+                )}
+                {order.hasExtraAdditions && (
+                  <div className="order-kind-badge extra-addition">
+                    <b>EK ÜRÜN</b>
+                  </div>
+                )}
+                {!order.isChangeCard && order.warehouseChangeNotice?.summary && (
+                  <div className="order-kind-badge warehouse-change" title={order.warehouseChangeNotice.summary}>
+                    <b>DEĞİŞİKLİK / İADE</b>
+                  </div>
+                )}
               </div>
+              {order.warehouseChangeNotice?.summary && (
+                <div className="card-warehouse-change-detail">
+                  {order.warehouseChangeNotice.summary}
+                </div>
+              )}
               <h3>{order.customerName}</h3>
               <ul>
                 {(expandedCardIds[order.id] ? order.items : order.items.slice(0, 4)).map((item, index) => (
                   <li key={`${item.productId}-${index}`}>
-                    <span>{item.productName}</span>
-                    <b>{status === "ready" ? preparedQuantityLabel(item) : orderedQuantityLabel(item)}</b>
+                    <span className="board-item-name">
+                      {item.productCode ? `${item.productCode} · ${item.productName}` : item.productName}
+                    </span>
+                    <b>{(status === "ready" || (status === "preparing" && order.exportPackingRequired)) && (Number(item.preparedQuantity) > 0 || Number(item.preparedRollCount) > 0) ? preparedQuantityLabel(item) : orderedQuantityLabel(item)}</b>
                   </li>
                 ))}
               </ul>
@@ -5042,13 +6195,28 @@ function DailyArchive({
   const [dayActionBusy, setDayActionBusy] = useState(false);
   const [reportFilter, setReportFilter] = useState<"all" | "delivered" | "pending" | "carried">("all");
   const [expandedOrders, setExpandedOrders] = useState<Record<string, boolean>>({});
-  const availableDays = useMemo(() => groups.map(([day]) => day).filter(Boolean), [groups]);
+  const dedupeReportOrders = (dayOrders: Order[]) => {
+    const real = dayOrders.filter((order) => !order.isTest);
+    const childParentIds = new Set(real.map((order) => order.parentOrderId).filter(Boolean));
+    const mergedSourceIds = new Set(real.flatMap((order) => order.mergedOrderIds ?? []));
+    const mergedTargetIds = new Set(real.map((order) => order.id));
+    return [...new Map(real
+      .filter((order) => !(order.status === "fulfilled" && childParentIds.has(order.id)))
+      .filter((order) => !mergedSourceIds.has(order.id))
+      .filter((order) => !(order.mergedIntoOrderId && mergedTargetIds.has(order.mergedIntoOrderId)))
+      .map((order) => [`${order.id}:${order.reportRolloverTo || "current"}`, order] as const)).values()];
+  };
+  const dedupedGroups = useMemo(
+    () => groups.map(([day, list]) => [day, dedupeReportOrders(list)] as [string, Order[]]),
+    [groups],
+  );
+  const availableDays = useMemo(() => dedupedGroups.map(([day]) => day).filter(Boolean), [dedupedGroups]);
   const [selectedArchiveDay, setSelectedArchiveDay] = useState("");
   const stripCenterDay = selectedArchiveDay || currentDay?.date || new Date().toISOString().slice(0, 10);
   const dayStripDates = useMemo(() => {
     const base = new Date(`${stripCenterDay}T12:00:00`);
     if (Number.isNaN(base.getTime())) return [];
-    const countsByDay = new Map(groups.map(([day, list]) => [day, list.length]));
+    const countsByDay = new Map(dedupedGroups.map(([day, list]) => [day, list.length]));
     return Array.from({ length: 7 }, (_, idx) => {
       const d = new Date(base);
       d.setDate(base.getDate() + (idx - 3));
@@ -5061,7 +6229,7 @@ function DailyArchive({
         count: countsByDay.get(iso) ?? 0,
       };
     });
-  }, [stripCenterDay, groups, language]);
+  }, [stripCenterDay, dedupedGroups, language]);
   const shiftArchiveDay = (delta: number) => {
     const base = new Date(`${stripCenterDay}T12:00:00`);
     if (Number.isNaN(base.getTime())) return;
@@ -5078,11 +6246,11 @@ function DailyArchive({
   }, [availableDays, currentDay?.date, selectedArchiveDay]);
   const selectedArchiveIndex = availableDays.indexOf(selectedArchiveDay);
   const visibleGroups = selectedArchiveDay
-    ? groups.filter(([day]) => day === selectedArchiveDay)
-    : groups;
+    ? dedupedGroups.filter(([day]) => day === selectedArchiveDay)
+    : dedupedGroups;
   const currentDayOrders = useMemo(
-    () => groups.find(([day]) => day === currentDay?.date)?.[1].filter((order) => !order.reportRolloverTo) ?? [],
-    [groups, currentDay?.date],
+    () => dedupedGroups.find(([day]) => day === currentDay?.date)?.[1].filter((order) => !order.reportRolloverTo) ?? [],
+    [dedupedGroups, currentDay?.date],
   );
   const dayCloseSummary = useMemo(() => {
     const delivered = currentDayOrders.filter((order) => order.status === "delivered").length;
@@ -5933,10 +7101,143 @@ function ProductCreateModal({
   );
 }
 
+const DEFAULT_CARGO_COMPANIES = ["Yurtiçi Kargo", "Aras Kargo", "MNG Kargo", "Sürat Kargo", "PTT Kargo"];
+const DEFAULT_DEPOT_COMPANIES = ["Pusula", "Gazikent", "Yöntaş", "Karnak", "Vanlılar"];
+
+function DeliveryMethodPicker({
+  value,
+  onChange,
+}: {
+  value: OrderDeliveryMethod;
+  onChange: (next: OrderDeliveryMethod) => void;
+}) {
+  const carrier = value.carrier === "cargo_pickup" || value.carrier === "freight"
+    ? "pickup"
+    : (value.carrier || "own_vehicle");
+  const target = value.carrier === "cargo_pickup"
+    ? "cargo"
+    : value.carrier === "freight"
+      ? "freight"
+      : (value.target || "customer");
+  const detail = value.detail || "";
+  const showDetailInput = carrier === "own_vehicle" || (carrier === "pickup" && (target === "cargo" || target === "depot" || target === "freight"));
+  const detailPlaceholder =
+    target === "cargo"
+      ? "Kargo firması seçin veya yazın (örn. Yurtiçi Kargo)"
+      : target === "depot"
+        ? "Ambar seçin veya yazın (örn. Pusula, Gazikent)"
+        : target === "freight"
+          ? "Nakliyeci firma / plaka / telefon"
+          : "Teslim adresi / ilçe (isteğe bağlı)";
+  return (
+    <div className="create-order-delivery-box">
+      <div className="create-order-delivery-row">
+        <span className="create-order-delivery-label">Teslim şekli</span>
+        <div className="create-order-delivery-pills" role="radiogroup" aria-label="Teslim şekli">
+          {([
+            ["own_vehicle", "Kendi Aracımız"],
+            ["pickup", "Depodan Alım"],
+          ] as const).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              role="radio"
+              aria-checked={carrier === key}
+              className={carrier === key ? "active" : ""}
+              onClick={() => onChange({
+                carrier: key,
+                target,
+                detail: key === "pickup" && target === "customer" ? "" : detail,
+              })}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+      {carrier === "own_vehicle" && (
+        <div className="create-order-delivery-row">
+          <span className="create-order-delivery-label">Nereye gidecek?</span>
+          <div className="create-order-delivery-pills" role="radiogroup" aria-label="Teslim hedefi">
+            {([
+              ["customer", "Müşteriye"],
+              ["cargo", "Kargoya"],
+              ["depot", "Ambara"],
+              ["freight", "Nakliyeciye"],
+            ] as const).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                role="radio"
+                aria-checked={target === key}
+                className={target === key ? "active" : ""}
+                onClick={() => onChange({ carrier: "own_vehicle", target: key, detail: key === target ? detail : "" })}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      {carrier === "pickup" && (
+        <div className="create-order-delivery-row">
+          <span className="create-order-delivery-label">Kim alıyor?</span>
+          <div className="create-order-delivery-pills" role="radiogroup" aria-label="Depodan teslim alan">
+            {([
+              ["customer", "Müşteri"],
+              ["cargo", "Kargo"],
+              ["depot", "Ambar"],
+              ["freight", "Nakliyeci"],
+            ] as const).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                role="radio"
+                aria-checked={target === key}
+                className={target === key ? "active" : ""}
+                onClick={() => onChange({ carrier: "pickup", target: key, detail: key === target ? detail : "" })}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      {showDetailInput && (
+        <div className="create-order-delivery-detail">
+          <input
+            list={
+              target === "cargo" && (carrier === "own_vehicle" || carrier === "pickup")
+                ? "arix-cargo-companies"
+                : target === "depot" && (carrier === "own_vehicle" || carrier === "pickup")
+                  ? "arix-depot-companies"
+                  : undefined
+            }
+            value={detail}
+            onChange={(event) => onChange({ ...value, carrier, ...(carrier === "own_vehicle" ? { target } : {}), detail: event.target.value })}
+            placeholder={detailPlaceholder}
+          />
+          <datalist id="arix-cargo-companies">
+            {DEFAULT_CARGO_COMPANIES.map((company) => (
+              <option key={company} value={company} />
+            ))}
+          </datalist>
+          <datalist id="arix-depot-companies">
+            {DEFAULT_DEPOT_COMPANIES.map((depot) => (
+              <option key={depot} value={depot} />
+            ))}
+          </datalist>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function CreateOrder({
   products,
   session,
   customers,
+  existingNewOrders = [],
   draftKey,
   preset,
   onClose,
@@ -5946,6 +7247,7 @@ function CreateOrder({
   products: Product[];
   session: Session;
   customers: Customer[];
+  existingNewOrders?: Order[];
   draftKey: string;
   preset?: CreateOrderPreset;
   onClose: () => void;
@@ -5965,6 +7267,7 @@ function CreateOrder({
         deferDelivery?: boolean;
         isLoanPurchase?: boolean;
         isLoanLend?: boolean;
+        deliveryMethod?: OrderDeliveryMethod;
       };
     } catch {
       return {};
@@ -5981,6 +7284,35 @@ function CreateOrder({
   // as a stock-decreasing “Borç ver”.
   const [isLoanPurchase, setIsLoanPurchase] = useState(preset?.mode === "loan_purchase" || savedDraft.isLoanPurchase === true);
   const [isLoanLend, setIsLoanLend] = useState(preset?.mode === "loan_lend" || (savedDraft.isLoanLend === true && savedDraft.isLoanPurchase !== true));
+  const [deliveryMethod, setDeliveryMethod] = useState<OrderDeliveryMethod>(
+    savedDraft.deliveryMethod ?? { carrier: "own_vehicle", target: "customer", detail: "" },
+  );
+  const [lockOnCreate, setLockOnCreate] = useState(false);
+  const [lockReasonOnCreate, setLockReasonOnCreate] = useState("");
+  const canLockOnCreate = workflowRole(session.role) === "owner" || Boolean(session.permissions?.includes("orders.lock"));
+  const [appendTargetOrderId, setAppendTargetOrderId] = useState("");
+  const [appendPromptHandled, setAppendPromptHandled] = useState(false);
+  const matchingNewOrders = useMemo(() => {
+    const norm = (value: string) => value.trim().replace(/\s+/g, " ").toLocaleLowerCase("tr");
+    const key = norm(customerName);
+    if (!key) return [];
+    const sameMode = existingNewOrders.filter((item) => Boolean(item.isTest) === Boolean(isTest));
+    const exact = sameMode.filter((item) => norm(item.customerName) === key);
+    if (exact.length) return exact;
+    if (key.length < 3) return [];
+    return sameMode.filter((item) => {
+      const candidate = norm(item.customerName);
+      return candidate.includes(key) || key.includes(candidate);
+    });
+  }, [customerName, existingNewOrders, isTest]);
+  useEffect(() => {
+    if (appendTargetOrderId && !matchingNewOrders.some((item) => item.id === appendTargetOrderId)) {
+      setAppendTargetOrderId("");
+    }
+    if (!matchingNewOrders.length) {
+      setAppendPromptHandled(false);
+    }
+  }, [appendTargetOrderId, matchingNewOrders]);
   const [matches, setMatches] = useState<Match[]>(
     preset?.matches?.map(withoutCutAllowance) ?? (Array.isArray(savedDraft.matches) ? savedDraft.matches.map(withoutCutAllowance) : []),
   );
@@ -6003,9 +7335,9 @@ function CreateOrder({
     }
     localStorage.setItem(
       draftKey,
-      JSON.stringify({ customerName, text, note, matches, isTest, isLoanReturn, deferDelivery, isLoanPurchase, isLoanLend }),
+      JSON.stringify({ customerName, text, note, matches, isTest, isLoanReturn, deferDelivery, isLoanPurchase, isLoanLend, deliveryMethod }),
     );
-  }, [customerName, text, note, matches, isTest, isLoanReturn, deferDelivery, isLoanPurchase, isLoanLend, draftKey]);
+  }, [customerName, text, note, matches, isTest, isLoanReturn, deferDelivery, isLoanPurchase, isLoanLend, deliveryMethod, draftKey]);
 
   const customerSuggestions = useMemo(() => {
     if (!customerName.trim()) return customers.slice(0, 6);
@@ -6095,6 +7427,10 @@ function CreateOrder({
     setDeferDelivery(false);
     setIsLoanPurchase(false);
     setIsLoanLend(false);
+    setLockOnCreate(false);
+    setLockReasonOnCreate("");
+    setAppendTargetOrderId("");
+    setAppendPromptHandled(false);
     setMatches([]);
     setError("");
     setShowCustomerDropdown(false);
@@ -6121,10 +7457,54 @@ function CreateOrder({
           body: JSON.stringify({ type: loanType, date: new Date().toISOString().slice(0, 10), counterparty: customerName, note: note || (loanType === "loan_lend" ? "Sipariş penceresinden borç ürün verilişi" : "Sipariş penceresinden borç ürün alışı"), lines }),
         });
       } else {
-        await api("/api/orders", {
-          method: "POST",
-          body: JSON.stringify({ customerName, note, text, items: matches.map(withoutCutAllowance), isTest, isLoanReturn, deferDelivery, loanSourceDocumentId: isLoanReturn ? preset?.loanSourceDocumentId || "" : "" }),
-        });
+        let targetOrderId = appendTargetOrderId;
+        if (
+          !targetOrderId
+          && !appendPromptHandled
+          && !isLoanReturn
+          && !deferDelivery
+          && !lockOnCreate
+          && matchingNewOrders.length > 0
+        ) {
+          const candidate = matchingNewOrders[0];
+          const stageLabel = candidate.status === "preparing" ? "Hazırlanıyor" : "Yeni";
+          const wantsAppend = window.confirm(
+            `Bu müşterinin ${stageLabel} aşamasında ${candidate.number} numaralı siparişi var (${candidate.items.length} ürün).\n\nYeni ürünleri bu siparişin içine eklemek ister misiniz?\n\n• Tamam = ${candidate.number} içine ekle\n• İptal = Yeni ayrı sipariş oluştur`,
+          );
+          setAppendPromptHandled(true);
+          if (wantsAppend) {
+            targetOrderId = candidate.id;
+            setAppendTargetOrderId(candidate.id);
+          }
+        }
+        if (targetOrderId) {
+          await api(`/api/orders/${targetOrderId}/append-items`, {
+            method: "POST",
+            body: JSON.stringify({
+              items: matches.map(withoutCutAllowance),
+              note,
+              text,
+              mergeSameProducts: true,
+            }),
+          });
+        } else {
+          await api("/api/orders", {
+            method: "POST",
+            body: JSON.stringify({
+              customerName,
+              note,
+              text,
+              items: matches.map(withoutCutAllowance),
+              isTest,
+              isLoanReturn,
+              deferDelivery,
+              deliveryMethod,
+              locked: canLockOnCreate && lockOnCreate,
+              lockReason: canLockOnCreate && lockOnCreate ? lockReasonOnCreate : "",
+              loanSourceDocumentId: isLoanReturn ? preset?.loanSourceDocumentId || "" : "",
+            }),
+          });
+        }
       }
       localStorage.removeItem(draftKey);
       onCreated();
@@ -6179,6 +7559,9 @@ function CreateOrder({
                   onMouseDown={() => {
                     setCustomerName(c.name);
                     setShowCustomerDropdown(false);
+                    if (c.address && deliveryMethod.carrier === "own_vehicle" && (deliveryMethod.target || "customer") === "customer" && !deliveryMethod.detail) {
+                      setDeliveryMethod({ ...deliveryMethod, detail: c.address });
+                    }
                   }}
                 >
                   <b>{c.name}</b>
@@ -6212,6 +7595,71 @@ function CreateOrder({
           }} title={detail}><Icon className={mode === "loan_lend" ? "loan-direction-icon loan-direction-out" : mode === "loan_purchase" ? "loan-direction-icon loan-direction-in" : undefined} aria-hidden="true" /><span><b>{title}</b><small>{detail}</small></span></button>;
         })}
       </div>}
+
+      {matchingNewOrders.length > 0 && !isLoanReturn && !deferDelivery && !isLoanPurchase && !isLoanLend && (
+        <div className="create-order-append-offer">
+          <div className="create-order-append-copy">
+            <b>Bu müşterinin devam eden siparişi var</b>
+            <small>Yeni ürünleri mevcut siparişin içine ek ürün olarak ekleyebilir veya ayrı yeni sipariş açabilirsiniz.</small>
+          </div>
+          <div className="create-order-append-pills">
+            {matchingNewOrders.map((existing) => (
+              <button
+                key={existing.id}
+                type="button"
+                className={appendTargetOrderId === existing.id ? "active" : ""}
+                onClick={() => {
+                  setAppendTargetOrderId(existing.id);
+                  setAppendPromptHandled(true);
+                }}
+              >
+                {existing.lockedAt ? "🔒 " : ""}+ {existing.number} içine ekle ({existing.status === "preparing" ? "Hazırlanıyor" : "Yeni"} · {existing.items.length} ürün)
+              </button>
+            ))}
+            <button
+              type="button"
+              className={!appendTargetOrderId && appendPromptHandled ? "active" : ""}
+              onClick={() => {
+                setAppendTargetOrderId("");
+                setAppendPromptHandled(true);
+              }}
+            >
+              Yeni ayrı sipariş aç
+            </button>
+          </div>
+        </div>
+      )}
+
+      {!isLoanPurchase && !isLoanLend && !appendTargetOrderId && (
+        <DeliveryMethodPicker value={deliveryMethod} onChange={setDeliveryMethod} />
+      )}
+
+      {canLockOnCreate && !deferDelivery && !isLoanPurchase && !isLoanLend && (
+        <div className="create-order-lock-row">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={lockOnCreate}
+            className={`create-order-lock-toggle${lockOnCreate ? " active" : ""}`}
+            onClick={() => setLockOnCreate((prev) => !prev)}
+          >
+            {lockOnCreate ? <Lock aria-hidden="true" /> : <LockOpen aria-hidden="true" />}
+            <span>
+              <b>Siparişi oluşturur oluşturmaz kilitle</b>
+              <small>Kilit açılana kadar hazırlamaya alınamaz ve düzenlenemez</small>
+            </span>
+          </button>
+          {lockOnCreate && (
+            <input
+              className="create-order-lock-reason"
+              value={lockReasonOnCreate}
+              onChange={(e) => setLockReasonOnCreate(e.target.value)}
+              placeholder="Kilit nedeni (isteğe bağlı, örn. Ödeme / onay bekleniyor)"
+              maxLength={300}
+            />
+          )}
+        </div>
+      )}
 
       {!matches.length ? (
         <>
@@ -6622,7 +8070,7 @@ function CreateOrder({
             }
             onClick={() => void save()}
           >
-            {busy ? "…" : ui.send}
+            {busy ? "…" : appendTargetOrderId ? "Mevcut siparişe ekle" : ui.send}
           </button>
         </div>
       )}
@@ -6916,30 +8364,73 @@ function ApprovalFormsPage({
     } catch (cause) { window.alert(cause instanceof Error ? cause.message : "Teklif silinemedi."); }
     finally { setOfferBusyId(""); }
   };
-  const searchKey = search.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("tr").replace(/\s+/g, " ").trim();
+  const normalizeSearchText = (value: string) =>
+    value.toLocaleLowerCase("tr").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/ı/g, "i").replace(/\s+/g, " ").trim();
+  const searchMatchRank = (primaryFields: Array<string | undefined>, secondaryFields: Array<string | undefined>) => {
+    if (!searchKey) return 0;
+    const primary = primaryFields.filter(Boolean).map((value) => normalizeSearchText(String(value)));
+    if (primary.some((value) => value.startsWith(searchKey))) return 0;
+    if (primary.some((value) => value.split(/\s+/).some((word) => word.startsWith(searchKey)))) return 1;
+    if (primary.some((value) => value.includes(searchKey))) return 2;
+    const secondary = secondaryFields.filter(Boolean).map((value) => normalizeSearchText(String(value)));
+    if (secondary.some((value) => value.includes(searchKey))) return 3;
+    return -1;
+  };
+  const searchKey = normalizeSearchText(search);
   // Teklif, sipariş formu oluşana kadar Tümü görünümünde bağımsız bir belge
   // olarak durur. Dönüşümden sonra ise teklif numarası SOF'un ilk geçmiş
   // sürümüdür; aynı belgeyi listede ikinci kez göstermeyiz.
   const standaloneOffers = offers.filter((offer) => !offer.convertedOrderId);
   const formListDate = (order: Order) => {
+    const form = order.approvalForm;
+    const submittedDate = String(approvalSubmittedAt(form) || form?.submittedAt || "").slice(0, 10);
+    const approvedDate = String(form?.approvedAt || "").slice(0, 10);
+    const formDate = String(form?.date || "").slice(0, 10);
     const readyDate = String(order.readyAt || "").slice(0, 10);
-    return ["ready", "delivered", "fulfilled"].includes(order.status) && readyDate
-      ? readyDate
-      : order.approvalForm?.date || "Tarihsiz";
+    const latestDate = [
+      submittedDate,
+      approvedDate,
+      formDate,
+      ["ready", "delivered", "fulfilled"].includes(order.status) ? readyDate : "",
+    ].filter(Boolean).sort().pop();
+    return latestDate || "Tarihsiz";
   };
   const formListEntries = formsView === "all"
     ? [...orders, ...standaloneOffers.map(offerAsOrder)].sort((left, right) => formListDate(right).localeCompare(formListDate(left)))
     : orders;
-  const filteredOrders = formListEntries.filter((order) => {
-    if (selectedFormDate && formListDate(order) !== selectedFormDate) return false;
-    if (!searchKey) return true;
+  const orderSearchRank = (order: Order) => {
     const form = order.approvalForm;
     const status = form?.status === "approved" ? "onaylandı" : form?.status === "rejected" ? "reddedildi" : "onay bekliyor";
-    return [
-      form?.number, order.number, form?.customerName, order.customerName, form?.customerContact,
-      form?.salesRepresentative, form?.approvedBy, form?.updatedBy, order.despatchNumber, status,
-    ].filter(Boolean).join(" ").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("tr").includes(searchKey);
-  });
+    return searchMatchRank(
+      [form?.customerName, order.customerName, form?.number, order.number],
+      [form?.customerContact, form?.salesRepresentative, form?.approvedBy, form?.updatedBy, order.despatchNumber, status],
+    );
+  };
+  const filteredOrders = formListEntries
+    .filter((order) => {
+      if (selectedFormDate && formListDate(order) !== selectedFormDate) return false;
+      return orderSearchRank(order) >= 0;
+    })
+    .sort((left, right) => {
+      if (!searchKey) return 0;
+      return orderSearchRank(left) - orderSearchRank(right);
+    });
+  const offerSearchRank = (offer: Offer) => {
+    const statusLabel = offer.status === "converted" ? "siparişe aktarıldı" : offer.status === "approved" ? "müşteri onayladı" : offer.status === "sent" ? "müşteriye gönderildi" : offer.status === "rejected" ? "müşteri reddetti" : "taslak";
+    return searchMatchRank(
+      [offer.customerName, offer.number, offer.convertedOrderNumber],
+      [offerCustomerContact(offer), offerSalesRepresentative(offer), offer.approvedBy, offer.createdBy, statusLabel],
+    );
+  };
+  const filteredOffers = offers
+    .filter((offer) => {
+      if (selectedFormDate && String(offer.createdAt || "").slice(0, 10) !== selectedFormDate) return false;
+      return offerSearchRank(offer) >= 0;
+    })
+    .sort((left, right) => {
+      if (!searchKey) return 0;
+      return offerSearchRank(left) - offerSearchRank(right);
+    });
   const visibleOrders = formsView === "pending"
     ? filteredOrders.filter((order) => Boolean(order.approvalForm?.submittedForApproval) && order.approvalForm?.status !== "approved" && order.approvalForm?.status !== "rejected")
     : filteredOrders;
@@ -6987,8 +8478,8 @@ function ApprovalFormsPage({
           <span>PDF</span><span>Durum</span><span>Form / sipariş</span><span>Müşteri</span><span>Satış temsilcisi</span><span className="approval-approver-heading">Onaylayan</span>{isUlkuPrintView && <span className="approval-despatch-heading">İrsaliye no</span>}<span>Belge tarihi</span>
         </div>
         <div className="approval-form-date-group">
-          <div className="approval-form-date-separator"><CalendarDays aria-hidden="true" /><b>Teklif formları</b><span>{offers.length} teklif</span></div>
-          {offers.map((offer) => <div className="approval-form-row" key={offer.id}>
+          <div className="approval-form-date-separator"><CalendarDays aria-hidden="true" /><b>Teklif formları</b><span>{searchKey || selectedFormDate ? `${filteredOffers.length} / ${offers.length}` : offers.length} teklif</span></div>
+          {filteredOffers.map((offer) => <div className="approval-form-row" key={offer.id}>
             <span className="approval-form-show-control"><button className="approval-form-pdf" type="button" onClick={() => setShowingOffer(offer)}><Eye aria-hidden="true" /><span>Göster</span></button></span>
             <span className={`approval-form-state ${offer.status === "rejected" ? "customer-rejected" : offer.status === "approved" ? "customer-approved" : offer.status === "sent" ? "customer-sent" : "draft"}`} title={offer.rejectionReason || undefined}><i>{offer.status === "approved" ? <Check /> : offer.status === "rejected" ? <X /> : null}</i><b>{offer.status === "converted" ? "Siparişe aktarıldı" : offer.status === "approved" ? "Müşteri onayladı" : offer.status === "sent" ? "Müşteriye gönderildi" : offer.status === "rejected" ? "Müşteri reddetti" : "Taslak"}</b></span>
             <button className="approval-form-open" type="button" onClick={() => setShowingOffer(offer)}>
@@ -7001,7 +8492,7 @@ function ApprovalFormsPage({
             </button>
           </div>)}
         </div>
-        {!offers.length && <div className="approval-forms-search-empty"><FileText aria-hidden="true" /><b>Henüz teklif yok</b><span>Yeni teklif ile müşteriye gönderilecek formu oluşturabilirsiniz.</span></div>}
+        {!filteredOffers.length && <div className="approval-forms-search-empty"><FileText aria-hidden="true" /><b>{offers.length ? "Aramaya uygun teklif bulunamadı" : "Henüz teklif yok"}</b><span>{offers.length ? "Arama metnini veya tarih filtresini değiştirip tekrar deneyin." : "Yeni teklif ile müşteriye gönderilecek formu oluşturabilirsiniz."}</span></div>}
       </div> : <div className={`approval-forms-table ${isUlkuPrintView ? "with-despatch-column" : ""}`}>
         <div className="approval-forms-table-head">
           <span>PDF</span>
@@ -7059,8 +8550,8 @@ function ApprovalFormsPage({
                                 <span className={`approval-version-state ${revision.status} ${revision.isMissing ? "missing" : ""}`}>
                                   {revision.isMissing ? <FileText aria-hidden="true" /> : revision.status === "approved" ? <Check aria-hidden="true" /> : revision.status === "rejected" ? <X aria-hidden="true" /> : <span />}
                                 </span>
-                                <span><b>{documentNumber}</b><small>{revision.reason?.startsWith("Teklif formu") ? revision.reason : revision.sourceOrderId ? `Birleştirme öncesi · ${revision.sourceOrderNumber}` : `${documentName}${revision.isCurrent ? " · Güncel" : " · Geçmiş sürüm"}`} · {new Date(revision.createdAt).toLocaleString("tr-TR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" })}</small></span>
-                                <em className={revision.isMissing ? "missing" : revision.status}>{revision.isMissing ? "Hazırlanmadı" : revision.status === "approved" ? (revision.isCurrent ? "Onaylı" : "Eski onay") : revision.status === "rejected" ? "Ret" : "Bekliyor"}</em>
+                                <span><b>{documentNumber}</b><small>{revision.isBackup || revision.reason === "Yedek Proforma" ? "Yedek Proforma" : revision.reason?.startsWith("Teklif formu") ? revision.reason : revision.sourceOrderId ? `Birleştirme öncesi · ${revision.sourceOrderNumber}` : `${documentName}${revision.isCurrent ? " · Güncel" : " · Geçmiş sürüm"}`} · {new Date(revision.createdAt).toLocaleString("tr-TR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" })}</small></span>
+                                <em className={revision.isMissing ? "missing" : revision.status}>{revision.isMissing ? "Hazırlanmadı" : (revision.isBackup || revision.reason === "Yedek Proforma") ? "Yedek" : revision.status === "approved" ? (revision.isCurrent ? "Onaylı" : "Eski onay") : revision.status === "rejected" ? "Ret" : "Bekliyor"}</em>
                               </button>
                               {canDeleteRevisions && !revision.isCurrent && !revision.isMissing && !revision.sourceOrderId && <button
                                 type="button"
@@ -7220,6 +8711,8 @@ function ApprovalPdfViewer({ order, session, allowApproval, historical = false, 
   const [error, setError] = useState("");
   const [pdfRendered, setPdfRendered] = useState(false);
   const [zoom, setZoom] = useState(1);
+  const [viewerMoreOpen, setViewerMoreOpen] = useState(false);
+  const viewerMoreBtnRef = useRef<HTMLButtonElement | null>(null);
   const pagesRef = useRef<HTMLDivElement | null>(null);
   const pinchRef = useRef<{ distance: number; zoom: number } | null>(null);
   const fallbackTriggeredRef = useRef(false);
@@ -7240,7 +8733,7 @@ function ApprovalPdfViewer({ order, session, allowApproval, historical = false, 
   const canEdit = !historical && !isHistoricalMerge && (isOwner || Boolean(session.permissions?.includes("order_forms.edit")) || canEditRejectedOwn || canManageExportForm);
   const canApprove = !historical && !isHistoricalMerge && (isOwner ||
     Boolean(session.permissions?.includes("order_forms.approve")) ||
-    ((Boolean(session.permissions?.includes("orders.approve")) || workflowRole(session.role) === "sales") && (ownsOrder || isAssignedRepresentative)) || canManageExportForm);
+    (Boolean(session.permissions?.includes("orders.approve")) && (ownsOrder || isAssignedRepresentative)) || canManageExportForm);
   const canRejectApproved = isOwner || Boolean(session.permissions?.includes("order_forms.reject_approved")) || canManageExportForm;
   const canRejectCurrentForm = !historical && !isHistoricalMerge && (order.approvalForm?.status === "approved" ? canRejectApproved : canApprove);
   const isUlkuPrintTracking = session.name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("tr").replace(/\s+/g, " ").trim() === "ulku altun";
@@ -7411,21 +8904,88 @@ function ApprovalPdfViewer({ order, session, allowApproval, historical = false, 
         <button type="button" onClick={onClose}><ArrowLeft aria-hidden="true" /><span>Geri</span></button>
         <div><b>{order.approvalForm?.number || order.number}</b><small>{filename}</small></div>
         <nav>
-          {onCustomerSend && <button type="button" className="approval-viewer-submit" disabled={!pdfBlob} onClick={() => void sendToCustomer()}><Send aria-hidden="true" /><span>Müşteriye gönder</span></button>}
-          {extraActions}
-          {canEdit && <button type="button" onClick={onEdit}><Pencil aria-hidden="true" /><span>Düzenle</span></button>}
-          {canEdit && order.approvalForm?.status !== "approved" && !order.approvalForm?.submittedForApproval && (
-            <button type="button" className="approval-viewer-submit" onClick={onApprove}><Send aria-hidden="true" /><span>Onaya gönder</span></button>
+          {canApprove && order.approvalForm?.status !== "approved" && (
+            <button type="button" className="approval-viewer-approve" onClick={onApprove}>
+              <Check aria-hidden="true" /><span>Onayla</span>
+            </button>
           )}
-          {!historical && !isHistoricalMerge && canWithdrawApproval(order.approvalForm, session, isOwner) && onWithdraw && (
-            <button type="button" className="approval-viewer-withdraw" onClick={onWithdraw}><RotateCcw aria-hidden="true" /><span>Onayı geri çek</span></button>
+          {canRejectCurrentForm && (
+            <button type="button" className="approval-viewer-reject" onClick={onReject}>
+              <X aria-hidden="true" /><span>Reddet</span>
+            </button>
           )}
-          {canApprove && order.approvalForm?.status !== "approved" && <button type="button" className="approval-viewer-approve" onClick={onApprove}><Check aria-hidden="true" /><span>Onayla</span></button>}
-          {canRejectCurrentForm && <button type="button" className="approval-viewer-reject" onClick={onReject}><X aria-hidden="true" /><span>Reddet</span></button>}
-          <button className="mobile-hide-print" type="button" disabled={!pdfRendered} onClick={() => void printPdf()}><Printer aria-hidden="true" /><span>Yazdır</span></button>
-          <button type="button" className="approval-viewer-save mobile-hide-print" disabled={!pdfBlob} onClick={downloadPdf} title="PDF indir ve bilgisayara kaydet"><Download aria-hidden="true" /><span>Kaydet</span></button>
+          <button className="mobile-hide-print" type="button" disabled={!pdfRendered} onClick={() => void printPdf()}>
+            <Printer aria-hidden="true" /><span>Yazdır</span>
+          </button>
+          <button type="button" disabled={!pdfBlob} onClick={downloadPdf}>
+            <Download aria-hidden="true" /><span>Kaydet</span>
+          </button>
           {allowShare && nativeShare && (
-            <button type="button" disabled={!pdfBlob} onClick={() => void share()} title="Paylaş"><Share2 aria-hidden="true" /><span>Paylaş</span></button>
+            <button type="button" disabled={!pdfBlob} onClick={() => void share()}>
+              <Share2 aria-hidden="true" /><span>Paylaş</span>
+            </button>
+          )}
+          {Boolean(
+            onCustomerSend ||
+            extraActions ||
+            canEdit ||
+            (canEdit && order.approvalForm?.status !== "approved" && !order.approvalForm?.submittedForApproval) ||
+            (!historical && !isHistoricalMerge && canWithdrawApproval(order.approvalForm, session, isOwner) && onWithdraw),
+          ) && (
+            <button
+              ref={viewerMoreBtnRef}
+              type="button"
+              className="approval-viewer-more-btn"
+              aria-expanded={viewerMoreOpen}
+              aria-label="Evrak düzenleme işlemleri"
+              title="Evrak düzenleme işlemleri"
+              onClick={() => setViewerMoreOpen((prev) => !prev)}
+            >
+              <MoreHorizontal aria-hidden="true" />
+            </button>
+          )}
+          {viewerMoreOpen && createPortal(
+            <div className="order-detail-more-portal approval-viewer-more-portal" onMouseDown={(e) => { if (e.target === e.currentTarget) setViewerMoreOpen(false); }}>
+              <div
+                className="order-detail-more-menu"
+                role="menu"
+                style={
+                  typeof window !== "undefined" && viewerMoreBtnRef.current
+                    ? (() => {
+                        const r = viewerMoreBtnRef.current.getBoundingClientRect();
+                        return {
+                          position: "fixed",
+                          top: `${Math.min(window.innerHeight - 240, r.bottom + 6)}px`,
+                          right: `${Math.max(8, window.innerWidth - r.right)}px`,
+                        };
+                      })()
+                    : undefined
+                }
+              >
+                {onCustomerSend && (
+                  <button type="button" role="menuitem" disabled={!pdfBlob} onClick={() => { setViewerMoreOpen(false); void sendToCustomer(); }}>
+                    <Send aria-hidden="true" /> Müşteriye gönder
+                  </button>
+                )}
+                {extraActions && <div onClick={() => setViewerMoreOpen(false)}>{extraActions}</div>}
+                {canEdit && (
+                  <button type="button" role="menuitem" onClick={() => { setViewerMoreOpen(false); onEdit(); }}>
+                    <Pencil aria-hidden="true" /> Düzenle
+                  </button>
+                )}
+                {canEdit && order.approvalForm?.status !== "approved" && !order.approvalForm?.submittedForApproval && (
+                  <button type="button" role="menuitem" onClick={() => { setViewerMoreOpen(false); onApprove(); }}>
+                    <Send aria-hidden="true" /> Onaya gönder
+                  </button>
+                )}
+                {!historical && !isHistoricalMerge && canWithdrawApproval(order.approvalForm, session, isOwner) && onWithdraw && (
+                  <button type="button" role="menuitem" onClick={() => { setViewerMoreOpen(false); onWithdraw(); }}>
+                    <RotateCcw aria-hidden="true" /> Onayı geri çek
+                  </button>
+                )}
+              </div>
+            </div>,
+            document.body,
           )}
         </nav>
       </header>
@@ -8100,6 +9660,2546 @@ function StockDocumentModal({ products, session, onClose, onCreated }: { product
   </Modal>;
 }
 
+function categorizeCustomerProduct(rawCode: string, rawName: string): { col: 0 | 1 | 2; title: string; order: number } {
+  const code = rawCode.toUpperCase();
+  const name = rawName.toUpperCase();
+  const is20Thickness =
+    /[-/\s]20\b/.test(code) ||
+    /0[.,]20/.test(code) ||
+    /0[.,]20/.test(name) ||
+    /\b20\s*MM\b/.test(name) ||
+    /\s20$/.test(name.trim());
+  if (is20Thickness) {
+    return { col: 1, title: "0,20mm RENKLER", order: 6 };
+  }
+  const is25Thickness =
+    /\b(1000|1001|1100|10000|10001|11000)\b/.test(code) ||
+    /[-/\s]25\b/.test(code) ||
+    /0[.,]25/.test(code) ||
+    /0[.,]25/.test(name) ||
+    /\b25\s*MM\b/.test(name) ||
+    /\s25$/.test(name.trim());
+  if (is25Thickness) {
+    return { col: 1, title: "0,25mm RENKLER", order: 7 };
+  }
+  const numMatch = code.match(/\b(\d{3})\b/);
+  const num = numMatch ? Number(numMatch[1]) : -1;
+  if ((num >= 10 && num <= 39) || name.includes("SATİN") || name.includes("SATIN")) return { col: 0, title: "FOLYOLU SATİN RENKLER (0,35mm)", order: 1 };
+  if ((num >= 1 && num <= 9) || code.includes("BUTE")) return { col: 0, title: "MAT RENKLER (0,35mm)", order: 2 };
+  if (num >= 300 && num <= 399) return { col: 0, title: "DESENLİ RENKLER (0,35mm)", order: 3 };
+  if (num >= 100 && num <= 199) return { col: 1, title: "3D DÜZ RENKLER (0,35mm)", order: 4 };
+  if (num >= 800 && num <= 899) return { col: 1, title: "AHŞAP RENKLER (0,35mm)", order: 5 };
+  if (num >= 600 && num <= 699) return { col: 1, title: "METALİK RENKLER (0,35mm)", order: 8 };
+  if (num >= 700 && num <= 799) return { col: 1, title: "STARLIGHT RENKLER (0,35mm)", order: 9 };
+  if (num >= 500 && num <= 599) return { col: 2, title: "SOFT TOUCH RENKLER (0,35mm)", order: 10 };
+  if (num >= 200 && num <= 299) return { col: 2, title: "PARLAK RENKLER (0,37mm)", order: 11 };
+  return { col: 2, title: "DİĞER ÜRÜNLER", order: 12 };
+}
+
+type PriceListTermsLanguage = "tr" | "en" | "az" | "ru";
+type PriceListLayoutVariant = "classic" | "corporate";
+
+const PRICE_LIST_TERMS_LANGUAGES: Array<{
+  code: PriceListTermsLanguage;
+  label: string;
+  heading: string;
+  subheading: string;
+  defaultText: string;
+}> = [
+  {
+    code: "tr",
+    label: "Türkçe",
+    heading: "Genel koşullar",
+    subheading: "Satış, sevkiyat ve ödeme koşulları",
+    defaultText:
+      "• Fiyatlarımıza KDV dahil değildir.\n• Faturadaki döviz kuru, bir önceki iş gününün Türkiye Cumhuriyet Merkez Bankası kapanış satış kuru olarak belirlenecektir.\n• Fiyatlar, kredi kartı ile 6 taksit ve 150 gün vade seçeneğine göre belirlenmiştir. Nakit iskontosu yüzde 15 uygulanır.\n• Cari hesaplar, fatura tarihinden itibaren bir ay içerisinde kapatılmalıdır.\n• Ersafolyo, piyasa koşullarındaki değişikliklere bağlı olarak çalışma şartlarını ve ödeme yöntemlerini değiştirme konusunda tam yetkiye sahiptir.\n• Yukarıda listelenen fiyatlar, malzemelerin depo teslim fiyatlarıdır. Kargo ve nakliye masrafları ise alıcı tarafından karşılanacaktır.\n• Ürünler, en kısa sürede alıcının seçtiği kargo veya nakliye firmasına teslim edilir.",
+  },
+  {
+    code: "en",
+    label: "İngilizce",
+    heading: "General Terms & Conditions",
+    subheading: "Sales, shipment and payment conditions",
+    defaultText:
+      "• VAT is not included in our prices.\n• The invoice exchange rate shall be determined according to the Central Bank of the Republic of Türkiye (CBRT) closing selling rate of the previous business day.\n• Prices are based on 6 credit card installments or a 150-day maturity option. A 15% cash payment discount applies.\n• Current account balances must be settled within one month from the invoice date.\n• Ersafolyo reserves the full right to modify working conditions and payment methods depending on changes in market conditions.\n• The prices listed above are ex-warehouse delivery prices. Cargo and freight costs shall be borne by the buyer.\n• Products will be delivered as soon as possible to the cargo or logistics company designated by the buyer.",
+  },
+  {
+    code: "az",
+    label: "Azerbaycanca",
+    heading: "Ümumi şərtlər",
+    subheading: "Satış, çatdırılma və ödəniş şərtləri",
+    defaultText:
+      "• Qiymətlərimizə ƏDV daxil deyil.\n• Fakturadakı valyuta məzənnəsi əvvəlki iş gününün Türkiyə Cümhuriyyəti Mərkəzi Bankının bağlanış satış məzənnəsi əsasında müəyyən ediləcəkdir.\n• Qiymətlər kredit kartı ilə 6 taksit və 150 gün möhlət seçiminə uyğun müəyyən edilmişdir. Nağd ödənişlərdə 15% endirim tətbiq olunur.\n• Cari hesablar faktura tarixindən etibarən bir ay ərzində bağlanmalıdır.\n• Ersafolyo bazar şərtlərindəki dəyişikliklərə uyğun olaraq iş şərtlərini və ödəniş üsullarını dəyişdirmək üzrə tam səlahiyyətə malikdir.\n• Yuxarıda göstərilən qiymətlər malların anbar təslim qiymətləridir. Karqo və nəqliyyat xərcləri alıcı tərəfindən qarşılanır.\n• Məhsullar ən qısa müddətdə alıcının seçdiyi karqo və ya nəqliyyat şirkətinə təhvil verilir.",
+  },
+  {
+    code: "ru",
+    label: "Rusça",
+    heading: "Общие условия",
+    subheading: "Условия продажи, отгрузки и оплаты",
+    defaultText:
+      "• Цены указаны без учета НДС.\n• Валютный курс в счете-фактуре определяется по курсу продажи Центрального банка Турецкой Республики на закрытие предыдущего рабочего дня.\n• Цены рассчитаны исходя из оплаты кредитной картой в 6 рассрочек или с отсрочкой платежа 150 дней. При оплате наличными предоставляется скидка 15%.\n• Текущие счета должны быть погашены в течение одного месяца с даты выставления счета-фактуры.\n• Компания Ersafolyo оставляет за собой полное право изменять условия работы и способы оплаты в зависимости от изменений рыночной конъюнктуры.\n• Указанные выше цены являются ценами поставки со склада. Расходы на карго и транспортировку оплачиваются покупателем.\n• Продукция передается выбранной покупателем транспортной или карго-компании в кратчайшие сроки.",
+  },
+];
+
+type PriceListColumnGroup = {
+  title: string;
+  order: number;
+  rows: Array<{ seq: number; code: string; name: string; price: number }>;
+};
+
+const PRICE_LIST_FIRST_PAGE_MAX_COL_UNITS = 46;
+const PRICE_LIST_NEXT_PAGE_MAX_COL_UNITS = 53;
+const PRICE_LIST_CORPORATE_FIRST_PAGE_UNITS = 38;
+const PRICE_LIST_CORPORATE_NEXT_PAGE_UNITS = 49;
+
+function paginatePriceListColumns(
+  columns: Array<Array<PriceListColumnGroup>>,
+  layoutVariant: PriceListLayoutVariant = "classic",
+): Array<Array<Array<PriceListColumnGroup>>> {
+  const firstPageLimit = layoutVariant === "corporate"
+    ? PRICE_LIST_CORPORATE_FIRST_PAGE_UNITS
+    : PRICE_LIST_FIRST_PAGE_MAX_COL_UNITS;
+  const nextPageLimit = layoutVariant === "corporate"
+    ? PRICE_LIST_CORPORATE_NEXT_PAGE_UNITS
+    : PRICE_LIST_NEXT_PAGE_MAX_COL_UNITS;
+
+  const splitSingleColumn = (colGroups: Array<PriceListColumnGroup>): Array<Array<PriceListColumnGroup>> => {
+    const pages: Array<Array<PriceListColumnGroup>> = [];
+    let currentPage: Array<PriceListColumnGroup> = [];
+    let currentUnits = 0;
+
+    const getPageLimit = (pageIdx: number) =>
+      pageIdx === 0 ? firstPageLimit : nextPageLimit;
+
+    for (const group of colGroups) {
+      let rowIdx = 0;
+      while (rowIdx < group.rows.length) {
+        const limit = getPageLimit(pages.length);
+        const remainingUnits = limit - currentUnits;
+        if (remainingUnits < 3 && currentPage.length > 0) {
+          pages.push(currentPage);
+          currentPage = [];
+          currentUnits = 0;
+          continue;
+        }
+        const effectiveLimit = getPageLimit(pages.length);
+        const availableForRows = Math.max(1, effectiveLimit - currentUnits - 1.35);
+        const takeCount = Math.min(group.rows.length - rowIdx, Math.max(1, Math.floor(availableForRows)));
+        const sliceRows = group.rows.slice(rowIdx, rowIdx + takeCount);
+        currentPage.push({
+          title: rowIdx > 0 ? `${group.title} (DEVAM)` : group.title,
+          order: group.order,
+          rows: sliceRows,
+        });
+        currentUnits += 1.35 + sliceRows.length;
+        rowIdx += takeCount;
+        if (rowIdx < group.rows.length) {
+          pages.push(currentPage);
+          currentPage = [];
+          currentUnits = 0;
+        }
+      }
+    }
+    if (currentPage.length > 0) {
+      pages.push(currentPage);
+    }
+    return pages;
+  };
+
+  const perColPages = columns.map(splitSingleColumn);
+  const totalPages = Math.max(1, ...perColPages.map((p) => p.length));
+  const result: Array<Array<Array<PriceListColumnGroup>>> = [];
+  for (let pageIdx = 0; pageIdx < totalPages; pageIdx += 1) {
+    result.push([
+      perColPages[0]?.[pageIdx] ?? [],
+      perColPages[1]?.[pageIdx] ?? [],
+      perColPages[2]?.[pageIdx] ?? [],
+    ]);
+  }
+  return result;
+}
+
+function computePriceQuoteVerificationCode(quoteNumber: string, customerId: string, pricedCount: number): string {
+  const seed = `${quoteNumber}:${customerId}:${pricedCount}`;
+  let hash = 2166136261;
+  for (let i = 0; i < seed.length; i += 1) {
+    hash ^= seed.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const hex = (hash >>> 0).toString(16).toUpperCase().padStart(8, "0");
+  return `ARX-${hex.slice(0, 4)}-${hex.slice(4, 8)}`;
+}
+
+function buildPriceListColumnsFromPrices(
+  products: Product[],
+  pdfDraft: Record<string, string | number>,
+): Array<Array<PriceListColumnGroup>> {
+  const cols: Array<Map<string, PriceListColumnGroup>> = [
+    new Map(), new Map(), new Map(),
+  ];
+  const priced = products
+    .map((product) => {
+      const code = (product.code || product.sku || String(product.id)).toLocaleUpperCase("tr");
+      const price = Number(String(pdfDraft[code] ?? "").replace(",", "."));
+      if (!Number.isFinite(price) || price <= 0) return null;
+      return { code, name: product.name, price, cat: categorizeCustomerProduct(code, product.name) };
+    })
+    .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
+  let seq = 1;
+  const ordered = [...priced].sort((a, b) => a.cat.order - b.cat.order || a.code.localeCompare(b.code, "tr"));
+  for (const item of ordered) {
+    const colMap = cols[item.cat.col];
+    if (!colMap.has(item.cat.title)) {
+      colMap.set(item.cat.title, { title: item.cat.title, order: item.cat.order, rows: [] });
+    }
+    colMap.get(item.cat.title)!.rows.push({ seq: seq++, code: item.code, name: item.name, price: item.price });
+  }
+  return cols.map((map) => [...map.values()].sort((a, b) => a.order - b.order));
+}
+
+function PriceListPdfDocumentPages({
+  stageRef,
+  printSettings,
+  selectedCustomer,
+  customerName,
+  customerContact,
+  customerPhone,
+  customerEmail,
+  customerSalesRepresentative,
+  customerCountry,
+  customerAddressLine1,
+  customerAddressLine2,
+  priceListPdfSource,
+  priceListPdfCurrency,
+  priceListPdfDate,
+  priceListPdfTerms,
+  priceListPdfTermsLang,
+  priceListColumns,
+  quoteNumberOverride,
+  layoutVariant = "classic",
+  timestampOverride,
+  recordedByOverride,
+}: {
+  stageRef: React.RefObject<HTMLDivElement | null>;
+  printSettings: CompanyPrintSettings;
+  selectedCustomer: Customer;
+  customerName: string;
+  customerContact: string;
+  customerPhone: string;
+  customerEmail: string;
+  customerSalesRepresentative: string;
+  customerCountry: string;
+  customerAddressLine1: string;
+  customerAddressLine2: string;
+  priceListPdfSource: "DEPO" | "ANTREPO_TRANSIT";
+  priceListPdfCurrency: "USD" | "EUR" | "TRY";
+  priceListPdfDate: string;
+  priceListPdfTerms: string;
+  priceListPdfTermsLang: PriceListTermsLanguage;
+  priceListColumns: Array<Array<PriceListColumnGroup>>;
+  quoteNumberOverride?: string;
+  layoutVariant?: PriceListLayoutVariant;
+  timestampOverride?: string;
+  recordedByOverride?: string;
+}) {
+  const isCorporate = layoutVariant === "corporate";
+  const paginatedPages = useMemo(
+    () => paginatePriceListColumns(priceListColumns, layoutVariant),
+    [priceListColumns, layoutVariant],
+  );
+  const totalPages = paginatedPages.length;
+  const langMeta = PRICE_LIST_TERMS_LANGUAGES.find((item) => item.code === priceListPdfTermsLang) ?? PRICE_LIST_TERMS_LANGUAGES[0];
+  const sym = priceListPdfCurrency === "EUR" ? "€" : priceListPdfCurrency === "TRY" ? "₺" : "$";
+  const quoteNumber = quoteNumberOverride || `FT-${priceListPdfDate.replace(/-/g, "").slice(2)}`;
+  const formattedDate = new Date(`${priceListPdfDate}T12:00:00`).toLocaleDateString("tr-TR");
+  const docYear = new Date(`${priceListPdfDate}T12:00:00`).getFullYear() || new Date().getFullYear();
+  const displayCustomerName = customerName || selectedCustomer.name;
+  const termsItems = useMemo(
+    () =>
+      priceListPdfTerms
+        .split(/\r?\n/)
+        .map((line) => line.replace(/^[•\-*]\s*/, "").trim())
+        .filter(Boolean),
+    [priceListPdfTerms],
+  );
+
+  const categorySummaryItems = useMemo(() => {
+    const allGroups = priceListColumns.flat().sort((a, b) => a.order - b.order);
+    return allGroups.map((group) => {
+      const prices = group.rows.map((r) => r.price);
+      const minP = Math.min(...prices);
+      const maxP = Math.max(...prices);
+      const shortTitle = group.title
+        .replace(/\s*RENKLER\s*/gi, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      const priceText =
+        minP === maxP
+          ? `${sym}${minP.toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+          : `${sym}${minP.toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} – ${sym}${maxP.toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      return {
+        title: shortTitle,
+        count: group.rows.length,
+        priceText,
+      };
+    });
+  }, [priceListColumns, sym]);
+
+  const totalPricedCount = useMemo(
+    () => priceListColumns.flat().reduce((sum, g) => sum + g.rows.length, 0),
+    [priceListColumns],
+  );
+  const verificationHash = useMemo(
+    () => computePriceQuoteVerificationCode(quoteNumber, selectedCustomer.id, totalPricedCount),
+    [quoteNumber, selectedCustomer.id, totalPricedCount],
+  );
+  const formattedTimestamp = useMemo(() => {
+    const dt = timestampOverride ? new Date(timestampOverride) : new Date();
+    const validDt = Number.isNaN(dt.getTime()) ? new Date() : dt;
+    return `${validDt.toLocaleDateString("tr-TR")} · ${validDt.toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit", second: "2-digit" })} (UTC+3)`;
+  }, [timestampOverride]);
+
+  return (
+    <div ref={stageRef} className={`price-list-pdf-stage is-layout-${layoutVariant}`}>
+      {paginatedPages.map((pageCols, pageIdx) => {
+        const isFirstPage = pageIdx === 0;
+        const isLastPage = pageIdx === totalPages - 1;
+        return (
+          <article
+            key={pageIdx}
+            className={`approval-paper price-list-pdf-page ${isCorporate ? "is-corporate-quote" : "is-classic-quote"}`}
+            lang={priceListPdfTermsLang}
+          >
+            {isFirstPage ? (
+              <header className="approval-paper-header">
+                <div className="approval-brand-bar">
+                  <div className="approval-company-identity">
+                    {printSettings.companyLogo ? (
+                      <img
+                        className="approval-company-logo"
+                        src={printSettings.companyLogo}
+                        alt={printSettings.companyName}
+                      />
+                    ) : (
+                      <span className="approval-company-monogram">
+                        {printSettings.companyName.slice(0, 2).toUpperCase()}
+                      </span>
+                    )}
+                    <span>
+                      <b>{printSettings.companyName}</b>
+                      {printSettings.brandSubtitle && <small>{printSettings.brandSubtitle}</small>}
+                      {printSettings.addressLine && <small>{printSettings.addressLine}</small>}
+                      <span className="approval-company-contact-line">
+                        {[printSettings.phone, printSettings.email, printSettings.website].filter(Boolean).join(" · ")}
+                      </span>
+                      <span className="approval-company-tax-line">
+                        Vergi dairesi: {printSettings.taxOffice || "-"} · VKN/TCKN: {printSettings.taxNumber || "-"}
+                      </span>
+                    </span>
+                  </div>
+                  <div className="approval-provider-block">
+                    <div className="approval-brand-lockup">
+                      <AriXLogo className="approval-logo" />
+                      <span>
+                        <b>AriX Sipariş sistemi</b>
+                        <small className="approval-arix-site">www.arix.az</small>
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="approval-heading-row">
+                  <div className="approval-title-block">
+                    <small>{isCorporate ? "RESMİ ONAYLI SATIŞ TEKLİFİ" : "SATIŞ BELGESİ"}</small>
+                    <h2>Fiyat Teklifi / Fiyat Listesi</h2>
+                    <span>
+                      {isCorporate
+                        ? "AriX sisteminde zaman damgası ile kayıt altına alınmış resmi müşteri birim fiyat teklifidir."
+                        : "Müşteriye özel tanımlanmış güncel ürün birim fiyat listesidir."}
+                    </span>
+                  </div>
+                  {isCorporate ? (
+                    <div className="plp-timestamp-verification-box">
+                      <div className="plp-ts-top">
+                        <span className="plp-ts-dot" />
+                        <b>ARIX ZAMAN DAMGALI BELGE</b>
+                      </div>
+                      <div className="plp-ts-grid">
+                        <span><small>ZAMAN DAMGASI</small><b>{formattedTimestamp}</b></span>
+                        <span><small>DOĞRULAMA KODU</small><b>{verificationHash}</b></span>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="approval-status-badge approved">
+                      <i aria-hidden="true"><Check /></i>
+                      <span>
+                        <b>PVC FOLYO · {priceListPdfCurrency}/m²</b>
+                        <small>
+                          {priceListPdfSource === "ANTREPO_TRANSIT" ? "Antrepo / Transit fiyat listesi" : "Depo teslim fiyat listesi"}
+                        </small>
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="approval-summary-strip">
+                  <div>
+                    <ApprovalIcon kind="document" />
+                    <span>
+                      <small>TEKLİF NO</small>
+                      <b>{quoteNumber}</b>
+                      <em>{selectedCustomer.id.slice(0, 8).toUpperCase()}</em>
+                    </span>
+                  </div>
+                  <div>
+                    <ApprovalIcon kind="calendar" />
+                    <span>
+                      <small>BELGE TARİHİ</small>
+                      <b>{formattedDate}</b>
+                    </span>
+                  </div>
+                  <div>
+                    <ApprovalIcon kind="representative" />
+                    <span>
+                      <small>SATIŞ TEMSİLCİSİ</small>
+                      <b>{customerSalesRepresentative || "-"}</b>
+                    </span>
+                  </div>
+                  <div>
+                    <ApprovalIcon kind="source" />
+                    <span>
+                      <small>LİSTE TÜRÜ</small>
+                      <b>{priceListPdfSource === "ANTREPO_TRANSIT" ? "ANTREPO / TRANSİT" : "ERSA DEPO"}</b>
+                    </span>
+                  </div>
+                  <div>
+                    <ApprovalIcon kind="currency" />
+                    <span>
+                      <small>BİRİM / DÖVİZ</small>
+                      <b>{priceListPdfCurrency} / m² ({totalPricedCount} ürün)</b>
+                    </span>
+                  </div>
+                </div>
+
+                <div className="approval-company-panel">
+                  <strong>MÜŞTERİ BİLGİLERİ</strong>
+                  <div className="approval-company-panel-content">
+                    <ApprovalIcon kind="company" />
+                    <div>
+                      <b>{displayCustomerName}</b>
+                      <span>{customerContact ? `Temsilci: ${customerContact}` : "Temsilci bilgisi girilmedi"}</span>
+                      <span>{[customerAddressLine1, customerAddressLine2].filter(Boolean).join(" · ") || "Adres bilgisi girilmedi"}</span>
+                    </div>
+                    <div className="approval-company-panel-contact">
+                      <span>{customerPhone || "Telefon bilgisi girilmedi"}</span>
+                      <span>{customerEmail || "E-posta bilgisi girilmedi"}</span>
+                      <span>Müşteri türü: <b>{selectedCustomer.customerType === "foreign" ? "Yurtdışı" : "Yurtiçi"}</b></span>
+                      <span>Ülke: {customerCountry || (selectedCustomer.customerType === "foreign" ? "-" : "Türkiye")}</span>
+                    </div>
+                  </div>
+                </div>
+
+                {isCorporate && categorySummaryItems.length > 0 && (
+                  <div className="plp-corporate-group-summary">
+                    <div className="plp-corporate-group-summary-head">
+                      <b>ÜRÜN GRUBU BİRİM FİYAT ÖZETİ ({priceListPdfCurrency}/m²)</b>
+                      <span>Toplam {categorySummaryItems.length} grup · {totalPricedCount} aktif ürün</span>
+                    </div>
+                    <div className="plp-corporate-group-chips">
+                      {categorySummaryItems.map((item) => (
+                        <div className="plp-corporate-group-chip" key={item.title}>
+                          <span>{item.title} <em>({item.count})</em></span>
+                          <b>{item.priceText}</b>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </header>
+            ) : (
+              <header className="approval-running-header plp-running-header">
+                <div className="approval-running-brand">
+                  {printSettings.companyLogo ? (
+                    <img className="approval-running-logo" src={printSettings.companyLogo} alt={printSettings.companyName} />
+                  ) : (
+                    <span className="approval-running-monogram">{printSettings.companyName.slice(0, 2).toUpperCase()}</span>
+                  )}
+                  <b>{displayCustomerName}</b>
+                  <span>· Fiyat Teklifi / Fiyat Listesi ({priceListPdfCurrency}/m²)</span>
+                </div>
+                <div className="approval-running-meta">
+                  <span>{quoteNumber}</span>
+                  {isCorporate && <span>· {verificationHash}</span>}
+                  <span>· {formattedDate}</span>
+                  <span className="approval-running-page-badge">Sayfa {pageIdx + 1} / {totalPages}</span>
+                </div>
+              </header>
+            )}
+
+            <div className="plp-columns">
+              {pageCols.map((colGroups, colIdx) => (
+                <div className="plp-col" key={colIdx}>
+                  <div className="plp-col-head">
+                    <span>#</span>
+                    <span>KOD</span>
+                    <span>ÜRÜN ADI</span>
+                    <span>m² FİYATI</span>
+                  </div>
+                  {colGroups.map((group) => (
+                    <div className="plp-group" key={group.title}>
+                      <div className="plp-group-title">{group.title}</div>
+                      {group.rows.map((row) => (
+                        <div className="plp-row" key={row.code}>
+                          <span className="plp-row-seq">{row.seq}</span>
+                          <span className="plp-row-code">{row.code}</span>
+                          <span className="plp-row-name">{row.name}</span>
+                          <b>{sym}{row.price.toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b>
+                        </div>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
+
+            {isLastPage && (
+              isCorporate ? (
+                <div className="plp-corporate-tail">
+                  <div className="approval-general-terms approval-general-terms-main plp-corporate-terms-box">
+                    <div className="approval-condition-heading">
+                      <ApprovalIcon kind="terms" />
+                      <span>
+                        <b>{langMeta.heading}</b>
+                        <small>{langMeta.subheading}</small>
+                      </span>
+                    </div>
+                    <ul>
+                      {termsItems.map((term, idx) => (
+                        <li key={idx}>{term}</li>
+                      ))}
+                    </ul>
+                    <div className="plp-corporate-audit-strip">
+                      <span><b>BELGE KAYIT NO:</b> {quoteNumber}</span>
+                      <span><b>ZAMAN DAMGASI:</b> {formattedTimestamp}</span>
+                      <span><b>KAYDEDEN:</b> {recordedByOverride || customerSalesRepresentative || "AriX Satış"}</span>
+                      <span><b>DOĞRULAMA:</b> {verificationHash}</span>
+                    </div>
+                  </div>
+
+                  <div className="approval-commercial-panel approval-commercial-stamp-panel plp-corporate-stamp-panel">
+                    <div className="approval-commercial-stamp">
+                      <div className="approval-condition-heading">
+                        <ApprovalIcon kind="company" />
+                        <span>
+                          <b>YETKİLİ İMZA / ŞİRKET KAŞESİ</b>
+                          <small>Resmi onay ve zaman damgası</small>
+                        </span>
+                      </div>
+                      {printSettings.companyStamp ? (
+                        <img src={printSettings.companyStamp} alt="Company stamp and signature" />
+                      ) : (
+                        <div className="plp-digital-seal-fallback">
+                          <b>{printSettings.companyName}</b>
+                          <span>ARIX DİJİTAL ONAY & KAŞE</span>
+                          <small>{formattedTimestamp} · {verificationHash}</small>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                termsItems.length > 0 && (
+                  <div className="approval-bottom-grid plp-bottom-grid">
+                    <div className="approval-general-terms approval-general-terms-main">
+                      <div className="approval-condition-heading">
+                        <ApprovalIcon kind="terms" />
+                        <span>
+                          <b>{langMeta.heading}</b>
+                          <small>{langMeta.subheading}</small>
+                        </span>
+                      </div>
+                      <ul>
+                        {termsItems.map((term, idx) => (
+                          <li key={idx}>{term}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                )
+              )
+            )}
+
+            <footer className="approval-page-footer plp-page-footer">
+              <span>Powered by <AriXLogo /> <b>AriX</b> Sipariş sistemi</span>
+              <span className="approval-footer-page-tag">Sayfa {pageIdx + 1} / {totalPages}</span>
+              <span>
+                {isCorporate
+                  ? `Zaman damgalı belge: ${verificationHash} · ${docYear}`
+                  : `Güvenli belge yönetimi \u00A0 | \u00A0 ${docYear}`}
+              </span>
+            </footer>
+          </article>
+        );
+      })}
+    </div>
+  );
+}
+
+async function renderAndDownloadPriceListPdf(
+  stage: HTMLElement,
+  customerName: string,
+  priceListPdfDate: string,
+  quoteNumberSuffix?: string,
+) {
+  await document.fonts.ready;
+  await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+
+  const clonedStage = stage.cloneNode(true) as HTMLElement;
+  clonedStage.classList.add("is-pdf-capture");
+  if (quoteNumberSuffix) {
+    for (const badge of clonedStage.querySelectorAll<HTMLElement>(".approval-summary-strip div:first-child b, .approval-running-meta > span:first-child")) {
+      badge.textContent = quoteNumberSuffix;
+    }
+  }
+
+  const safeName = (customerName || "Musteri").replace(/[^a-zA-Z0-9ğüşıöçĞÜŞİÖÇ_-]+/g, "_");
+  const safeQuote = quoteNumberSuffix ? `_${quoteNumberSuffix.replace(/[^a-zA-Z0-9._-]+/g, "_")}` : "";
+  const filename = `AriX_Fiyat_Teklifi_${safeName}${safeQuote}_${priceListPdfDate}.pdf`;
+
+  const css = getDocumentPrintCss();
+  const printOverrideCss = `
+    @page { size: A4 portrait; margin: 0; }
+    html, body {
+      width: 794px !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      background: #ffffff !important;
+      overflow: visible !important;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    body * { visibility: visible !important; }
+    .price-list-pdf-stage {
+      display: block !important;
+      width: 794px !important;
+      min-width: 794px !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      gap: 0 !important;
+    }
+    .approval-paper.price-list-pdf-page {
+      position: relative !important;
+      display: flex !important;
+      flex-direction: column !important;
+      width: 794px !important;
+      min-width: 794px !important;
+      max-width: 794px !important;
+      height: 1122px !important;
+      min-height: 1122px !important;
+      max-height: 1122px !important;
+      margin: 0 !important;
+      padding: 0 0 26px !important;
+      border: 1px solid #dce6ef !important;
+      border-radius: 0 !important;
+      box-shadow: none !important;
+      box-sizing: border-box !important;
+      overflow: hidden !important;
+      break-after: page !important;
+      page-break-after: always !important;
+    }
+    .approval-paper.price-list-pdf-page:last-child {
+      break-after: auto !important;
+      page-break-after: auto !important;
+    }
+    .approval-paper.price-list-pdf-page .approval-brand-bar {
+      min-height: 66px !important;
+      padding: 6px 14px 7px !important;
+    }
+    .approval-paper.price-list-pdf-page .approval-company-logo {
+      max-width: 100px !important;
+      height: 50px !important;
+    }
+    .approval-paper.price-list-pdf-page .approval-company-identity b {
+      font-size: 9px !important;
+      line-height: 1.3 !important;
+    }
+    .approval-paper.price-list-pdf-page .approval-company-identity small,
+    .approval-paper.price-list-pdf-page .approval-company-contact-line,
+    .approval-paper.price-list-pdf-page .approval-company-tax-line {
+      font-size: 6.5px !important;
+      line-height: 1.32 !important;
+    }
+    .approval-paper.price-list-pdf-page .approval-logo {
+      width: 48px !important;
+      height: 48px !important;
+    }
+    .approval-paper.price-list-pdf-page .approval-brand-lockup b {
+      font-size: 7.5px !important;
+    }
+    .approval-paper.price-list-pdf-page .approval-brand-lockup small {
+      font-size: 6.5px !important;
+    }
+    .approval-paper.price-list-pdf-page .approval-heading-row {
+      margin: 0 10px !important;
+      padding: 7px 0 5px !important;
+    }
+    .approval-paper.price-list-pdf-page .approval-heading-row h2 {
+      font-size: 21px !important;
+      line-height: 1.15 !important;
+    }
+    .approval-paper.price-list-pdf-page .approval-title-block > small {
+      font-size: 6.5px !important;
+    }
+    .approval-paper.price-list-pdf-page .approval-title-block > span {
+      font-size: 7.5px !important;
+    }
+    .approval-paper.price-list-pdf-page .approval-status-badge {
+      min-width: 122px !important;
+      padding: 7px 10px !important;
+    }
+    .approval-paper.price-list-pdf-page .approval-status-badge i {
+      width: 25px !important;
+      height: 25px !important;
+    }
+    .approval-paper.price-list-pdf-page .approval-status-badge i svg {
+      width: 14px !important;
+      height: 14px !important;
+    }
+    .approval-paper.price-list-pdf-page .approval-status-badge b {
+      font-size: 9.5px !important;
+    }
+    .approval-paper.price-list-pdf-page .approval-status-badge small {
+      font-size: 6.8px !important;
+    }
+    .approval-paper.price-list-pdf-page .approval-summary-strip {
+      min-height: 44px !important;
+      margin: 0 10px !important;
+    }
+    .approval-paper.price-list-pdf-page .approval-summary-strip > div {
+      gap: 5px !important;
+      padding: 5px 6px !important;
+    }
+    .approval-paper.price-list-pdf-page .approval-summary-strip .approval-vector-icon {
+      width: 23px !important;
+      height: 23px !important;
+      padding: 5.5px !important;
+    }
+    .approval-paper.price-list-pdf-page .approval-summary-strip small {
+      font-size: 5.5px !important;
+    }
+    .approval-paper.price-list-pdf-page .approval-summary-strip b {
+      font-size: 8.2px !important;
+    }
+    .approval-paper.price-list-pdf-page .approval-summary-strip em {
+      font-size: 6px !important;
+    }
+    .approval-paper.price-list-pdf-page .approval-company-panel {
+      min-height: 46px !important;
+      margin: 4px 10px 0 !important;
+      padding: 5px 9px !important;
+    }
+    .approval-paper.price-list-pdf-page .approval-company-panel > strong {
+      font-size: 6px !important;
+    }
+    .approval-paper.price-list-pdf-page .approval-company-panel-content {
+      grid-template-columns: 20px minmax(0, 1.5fr) minmax(0, 1fr) !important;
+      gap: 8px !important;
+    }
+    .approval-paper.price-list-pdf-page .approval-company-panel .approval-vector-icon {
+      width: 20px !important;
+      height: 20px !important;
+      padding: 4px !important;
+    }
+    .approval-paper.price-list-pdf-page .approval-company-panel-content > div:not(.approval-company-panel-contact) b {
+      font-size: 9.2px !important;
+    }
+    .approval-paper.price-list-pdf-page .approval-company-panel-content > div:not(.approval-company-panel-contact) span,
+    .approval-paper.price-list-pdf-page .approval-company-panel-contact {
+      font-size: 6.8px !important;
+    }
+    .approval-paper.price-list-pdf-page .plp-running-header {
+      break-before: auto !important;
+      page-break-before: auto !important;
+      margin: 10px 10px 4px !important;
+      padding: 6px 12px !important;
+    }
+    .approval-paper.price-list-pdf-page .plp-bottom-grid {
+      margin: auto 10px 4px !important;
+    }
+    .approval-paper.price-list-pdf-page .approval-condition-heading .approval-vector-icon {
+      width: 19px !important;
+      height: 19px !important;
+      padding: 4.5px !important;
+    }
+    .approval-paper.price-list-pdf-page .approval-condition-heading b {
+      font-size: 7px !important;
+    }
+    .approval-paper.price-list-pdf-page .approval-condition-heading small {
+      font-size: 5.5px !important;
+    }
+    .approval-paper.price-list-pdf-page .approval-page-footer {
+      right: 10px !important;
+      bottom: 7px !important;
+      left: 10px !important;
+      max-width: none !important;
+      font-size: 6.5px !important;
+      padding: 6px 2px 0 !important;
+    }
+    .approval-paper.price-list-pdf-page .approval-page-footer svg {
+      width: 16px !important;
+      height: 16px !important;
+    }
+    .approval-paper.price-list-pdf-page .approval-page-footer b {
+      font-size: 7.8px !important;
+    }
+    .approval-paper.price-list-pdf-page .approval-commercial-stamp img {
+      height: 38mm !important;
+      max-height: 42mm !important;
+      width: auto !important;
+      max-width: 100% !important;
+      object-fit: contain !important;
+      margin: auto !important;
+    }
+  `;
+
+  const html = `<!doctype html><html><head><meta charset="utf-8"><style>${css}\n${printOverrideCss}</style></head><body>${clonedStage.outerHTML}</body></html>`;
+  const response = await fetch("/api/orders/customers/price-quote-pdf", {
+    method: "POST",
+    credentials: "include",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ html }),
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    throw new Error(payload.error || "Fiyat teklifi PDF oluşturulamadı.");
+  }
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+function CustomersManagementPage({
+  customers,
+  products,
+  orders,
+  approvalOrders,
+  session,
+  printSettings,
+  language,
+  onReload,
+  onOpenOrder,
+  onOpenForm,
+}: {
+  customers: Customer[];
+  products: Product[];
+  orders: Order[];
+  approvalOrders: Order[];
+  session: Session;
+  printSettings: CompanyPrintSettings;
+  language: Language;
+  onReload: () => void | Promise<void>;
+  onOpenOrder: (order: Order) => void;
+  onOpenForm: (order: Order) => void;
+}) {
+  const [search, setSearch] = useState("");
+  const [customerTypeFilter, setCustomerTypeFilter] = useState<"all" | "domestic" | "foreign">("all");
+  const [repFilter, setRepFilter] = useState("");
+  const [selectedCustomerId, setSelectedCustomerId] = useState("");
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+  const [detailSubTab, setDetailSubTab] = useState<"prices" | "quotes" | "info" | "history">("prices");
+  const [selectedQuoteId, setSelectedQuoteId] = useState("");
+  const [quoteNoteDraft, setQuoteNoteDraft] = useState("");
+  const [productSearch, setProductSearch] = useState("");
+  const [activePriceCategory, setActivePriceCategory] = useState("all");
+  const [showOnlyPricedProducts, setShowOnlyPricedProducts] = useState(false);
+  const [mobilePriceToolsOpen, setMobilePriceToolsOpen] = useState(false);
+  const [collapsedCategories, setCollapsedCategories] = useState<Record<string, boolean>>({});
+  const [groupPriceInputs, setGroupPriceInputs] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
+  const [salesRepresentatives, setSalesRepresentatives] = useState<SalesRepresentative[]>([]);
+  const [showCustomerCreate, setShowCustomerCreate] = useState(false);
+  const [newCustomerName, setNewCustomerName] = useState("");
+  const [newCustomerType, setNewCustomerType] = useState<"domestic" | "foreign">("domestic");
+  const [newCustomerCountry, setNewCustomerCountry] = useState("");
+  const [newCustomerContact, setNewCustomerContact] = useState("");
+  const [newCustomerSalesRepresentative, setNewCustomerSalesRepresentative] = useState("");
+  const [newCustomerSalesRepresentativeUserId, setNewCustomerSalesRepresentativeUserId] = useState("");
+  const [newCustomerFolderName, setNewCustomerFolderName] = useState("");
+  const [newCustomerPhone, setNewCustomerPhone] = useState("");
+  const [newCustomerEmail, setNewCustomerEmail] = useState("");
+  const [newCustomerNote, setNewCustomerNote] = useState("");
+  const [newCustomerAddressLine1, setNewCustomerAddressLine1] = useState("");
+  const [newCustomerAddressLine2, setNewCustomerAddressLine2] = useState("");
+  const [customerImporting, setCustomerImporting] = useState(false);
+  const customerImportInputRef = useRef<HTMLInputElement>(null);
+  const customerPriceExcelInputRef = useRef<HTMLInputElement>(null);
+  const [customerPriceTargetList, setCustomerPriceTargetList] = useState<"DEPO" | "ANTREPO_TRANSIT">("DEPO");
+  const [copyFromCustomerId, setCopyFromCustomerId] = useState("");
+  const [priceAdjustPercent, setPriceAdjustPercent] = useState("");
+  const [customerPriceDraft, setCustomerPriceDraft] = useState<Record<string, string>>({});
+  const [customerAntrepoPriceDraft, setCustomerAntrepoPriceDraft] = useState<Record<string, string>>({});
+  const [customerNameDraft, setCustomerNameDraft] = useState("");
+  const [customerContactDraft, setCustomerContactDraft] = useState("");
+  const [customerPhoneDraft, setCustomerPhoneDraft] = useState("");
+  const [customerEmailDraft, setCustomerEmailDraft] = useState("");
+  const [customerSalesRepresentativeDraft, setCustomerSalesRepresentativeDraft] = useState("");
+  const [customerSalesRepresentativeUserIdDraft, setCustomerSalesRepresentativeUserIdDraft] = useState("");
+  const [customerFolderNameDraft, setCustomerFolderNameDraft] = useState("");
+  const [customerCountryDraft, setCustomerCountryDraft] = useState("");
+  const [customerAddressLine1Draft, setCustomerAddressLine1Draft] = useState("");
+  const [customerAddressLine2Draft, setCustomerAddressLine2Draft] = useState("");
+  const [priceListPdfOpen, setPriceListPdfOpen] = useState(false);
+  const [priceListPdfLayout, setPriceListPdfLayout] = useState<PriceListLayoutVariant>("classic");
+  const [priceListPdfSource, setPriceListPdfSource] = useState<"DEPO" | "ANTREPO_TRANSIT">("DEPO");
+  const [priceListPdfCurrency, setPriceListPdfCurrency] = useState<"USD" | "EUR" | "TRY">("USD");
+  const [priceListPdfDate, setPriceListPdfDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [priceListPdfTermsLang, setPriceListPdfTermsLang] = useState<PriceListTermsLanguage>("tr");
+  const [priceListPdfTermsByLang, setPriceListPdfTermsByLang] = useState<Record<PriceListTermsLanguage, string>>(() => ({
+    tr: PRICE_LIST_TERMS_LANGUAGES[0].defaultText,
+    en: PRICE_LIST_TERMS_LANGUAGES[1].defaultText,
+    az: PRICE_LIST_TERMS_LANGUAGES[2].defaultText,
+    ru: PRICE_LIST_TERMS_LANGUAGES[3].defaultText,
+  }));
+  const priceListPdfTerms = priceListPdfTermsByLang[priceListPdfTermsLang] ?? PRICE_LIST_TERMS_LANGUAGES[0].defaultText;
+  const setPriceListPdfTerms = (nextText: string) => {
+    setPriceListPdfTermsByLang((current) => ({ ...current, [priceListPdfTermsLang]: nextText }));
+  };
+  const [priceListPdfBusy, setPriceListPdfBusy] = useState(false);
+  const priceListPdfStageRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    void api<SalesRepresentative[]>("/api/orders/sales-representatives")
+      .then(setSalesRepresentatives)
+      .catch(() => setSalesRepresentatives([]));
+  }, []);
+
+  const representativeOptions = useMemo(() => {
+    const all = [
+      ...salesRepresentatives,
+      ...customers.map((customer) => ({ id: `customer-${customer.id}`, name: customer.salesRepresentative || "", active: true })),
+    ];
+    return [...new Map(all.filter((entry) => entry.active !== false && entry.name.trim()).map((entry) => [entry.name.trim().toLocaleLowerCase("tr"), entry])).values()]
+      .sort((left, right) => left.name.localeCompare(right.name, "tr"));
+  }, [salesRepresentatives, customers]);
+
+  const filteredCustomers = useMemo(() => {
+    return customers.filter((customer) => {
+      if (customerTypeFilter === "foreign" && customer.customerType !== "foreign") return false;
+      if (customerTypeFilter === "domestic" && customer.customerType === "foreign") return false;
+      if (repFilter && (customer.salesRepresentative || "").trim().toLocaleLowerCase("tr") !== repFilter.toLocaleLowerCase("tr")) return false;
+      if (!search.trim()) return true;
+      const q = search.trim().toLocaleLowerCase("tr");
+      return (
+        customer.name.toLocaleLowerCase("tr").includes(q) ||
+        (customer.contact || "").toLocaleLowerCase("tr").includes(q) ||
+        (customer.salesRepresentative || "").toLocaleLowerCase("tr").includes(q) ||
+        (customer.country || "").toLocaleLowerCase("tr").includes(q) ||
+        (customer.folderName || "").toLocaleLowerCase("tr").includes(q) ||
+        (customer.phone || "").toLocaleLowerCase("tr").includes(q) ||
+        (customer.email || "").toLocaleLowerCase("tr").includes(q)
+      );
+    });
+  }, [customers, customerTypeFilter, repFilter, search]);
+
+  const selectedCustomer = useMemo(
+    () => filteredCustomers.find((c) => c.id === selectedCustomerId) ?? customers.find((c) => c.id === selectedCustomerId) ?? filteredCustomers[0],
+    [filteredCustomers, customers, selectedCustomerId],
+  );
+
+  useEffect(() => {
+    if (!selectedCustomer) return;
+    setProductSearch("");
+    setActivePriceCategory("all");
+    setShowOnlyPricedProducts(false);
+    setMobilePriceToolsOpen(false);
+    setCustomerPriceDraft(
+      Object.fromEntries(Object.entries(selectedCustomer.priceLists?.DEPO ?? selectedCustomer.prices ?? {}).map(([code, price]) => [code, String(price)])),
+    );
+    setCustomerAntrepoPriceDraft(
+      Object.fromEntries(Object.entries(selectedCustomer.priceLists?.ANTREPO_TRANSIT ?? {}).map(([code, price]) => [code, String(price)])),
+    );
+    setCustomerNameDraft(selectedCustomer.name ?? "");
+    setCustomerContactDraft(selectedCustomer.contact ?? "");
+    setCustomerPhoneDraft(selectedCustomer.phone ?? "");
+    setCustomerEmailDraft(selectedCustomer.email ?? "");
+    setCustomerSalesRepresentativeDraft(selectedCustomer.salesRepresentative ?? "");
+    setCustomerSalesRepresentativeUserIdDraft(selectedCustomer.salesRepresentativeUserId ?? "");
+    setCustomerFolderNameDraft(selectedCustomer.folderName ?? "");
+    setCustomerCountryDraft(selectedCustomer.country ?? "");
+    setCustomerAddressLine1Draft(selectedCustomer.addressLine1 ?? selectedCustomer.address ?? "");
+    setCustomerAddressLine2Draft(selectedCustomer.addressLine2 ?? "");
+  }, [selectedCustomer?.id]);
+
+  const activeDraft = selectedCustomer?.customerType === "foreign" && customerPriceTargetList === "ANTREPO_TRANSIT"
+    ? customerAntrepoPriceDraft
+    : customerPriceDraft;
+  const setActiveDraft = selectedCustomer?.customerType === "foreign" && customerPriceTargetList === "ANTREPO_TRANSIT"
+    ? setCustomerAntrepoPriceDraft
+    : setCustomerPriceDraft;
+
+  const groupedProductCategories = useMemo(() => {
+    const q = productSearch.trim().toLocaleLowerCase("tr");
+    const groups = new Map<string, { title: string; order: number; items: Array<{ product: Product; code: string }> }>();
+    for (const product of products) {
+      const code = (product.code || product.sku || String(product.id)).toLocaleUpperCase("tr");
+      if (q && !code.toLocaleLowerCase("tr").includes(q) && !product.name.toLocaleLowerCase("tr").includes(q)) continue;
+      const cat = categorizeCustomerProduct(code, product.name);
+      if (!groups.has(cat.title)) {
+        groups.set(cat.title, { title: cat.title, order: cat.order, items: [] });
+      }
+      groups.get(cat.title)!.items.push({ product, code });
+    }
+    return [...groups.values()]
+      .map((group) => ({
+        ...group,
+        items: group.items.sort((a, b) => a.code.localeCompare(b.code, "tr")),
+      }))
+      .sort((a, b) => a.order - b.order);
+  }, [products, productSearch]);
+
+  const pricedProductCount = useMemo(() => {
+    return Object.values(activeDraft).filter((val) => {
+      const n = Number(String(val).replace(",", "."));
+      return Number.isFinite(n) && n > 0;
+    }).length;
+  }, [activeDraft]);
+
+  const draftChangeCount = useMemo(() => {
+    const countChanges = (saved: Record<string, number>, draft: Record<string, string>) => {
+      const keys = new Set([...Object.keys(saved), ...Object.keys(draft)]);
+      let changed = 0;
+      for (const code of keys) {
+        const savedValue = Number(saved[code]) > 0 ? Number(saved[code]) : 0;
+        const draftValueRaw = Number(String(draft[code] ?? "").replace(",", "."));
+        const draftValue = Number.isFinite(draftValueRaw) && draftValueRaw > 0 ? draftValueRaw : 0;
+        if (savedValue !== draftValue) changed += 1;
+      }
+      return changed;
+    };
+    if (!selectedCustomer) return 0;
+    const savedDepo = selectedCustomer.priceLists?.DEPO ?? selectedCustomer.prices ?? {};
+    const savedAntrepo = selectedCustomer.priceLists?.ANTREPO_TRANSIT ?? {};
+    return countChanges(savedDepo, customerPriceDraft)
+      + (selectedCustomer.customerType === "foreign" ? countChanges(savedAntrepo, customerAntrepoPriceDraft) : 0);
+  }, [selectedCustomer, customerPriceDraft, customerAntrepoPriceDraft]);
+
+  const visibleProductCategories = useMemo(() => groupedProductCategories
+    .filter((group) => activePriceCategory === "all" || group.title === activePriceCategory)
+    .map((group) => ({
+      ...group,
+      items: showOnlyPricedProducts
+        ? group.items.filter((item) => Number(String(activeDraft[item.code] ?? "").replace(",", ".")) > 0)
+        : group.items,
+    }))
+    .filter((group) => group.items.length > 0), [groupedProductCategories, activePriceCategory, showOnlyPricedProducts, activeDraft]);
+
+  const applyGroupBulkPrice = (categoryTitle: string, items: Array<{ code: string }>) => {
+    const raw = (groupPriceInputs[categoryTitle] ?? "").replace(",", ".").trim();
+    const num = Number(raw);
+    if (!raw || !Number.isFinite(num) || num < 0) return;
+    const formatted = num === 0 ? "" : String(Number(num.toFixed(4)));
+    setActiveDraft((current) => {
+      const next = { ...current };
+      for (const item of items) {
+        if (formatted) next[item.code] = formatted;
+        else delete next[item.code];
+      }
+      return next;
+    });
+    setSuccess(`${categoryTitle} grubundaki ${items.length} ürüne ${formatted ? `$${formatted}` : "temizleme"} uygulandı.`);
+  };
+
+  const saveCustomerPrices = async () => {
+    if (!selectedCustomer) return;
+    setBusy(true);
+    setError("");
+    setSuccess("");
+    try {
+      const prices = Object.fromEntries(
+        Object.entries(customerPriceDraft)
+          .map(([code, value]) => [code, Number(String(value).replace(",", "."))] as const)
+          .filter(([, value]) => Number.isFinite(value) && value > 0),
+      );
+      const antrepoPrices = Object.fromEntries(
+        Object.entries(customerAntrepoPriceDraft)
+          .map(([code, value]) => [code, Number(String(value).replace(",", "."))] as const)
+          .filter(([, value]) => Number.isFinite(value) && value > 0),
+      );
+      await api(`/api/orders/customers/${encodeURIComponent(selectedCustomer.id)}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          name: customerNameDraft,
+          prices,
+          ...(selectedCustomer.customerType === "foreign"
+            ? { priceLists: { DEPO: prices, ANTREPO_TRANSIT: antrepoPrices } }
+            : {}),
+          contact: customerContactDraft,
+          phone: customerPhoneDraft,
+          email: customerEmailDraft,
+          salesRepresentative: customerSalesRepresentativeDraft,
+          salesRepresentativeUserId: customerSalesRepresentativeUserIdDraft,
+          folderName: customerFolderNameDraft,
+          ...(selectedCustomer.customerType === "foreign" ? { country: customerCountryDraft } : {}),
+          addressLine1: customerAddressLine1Draft,
+          addressLine2: customerAddressLine2Draft,
+        }),
+      });
+      setSuccess("Fiyat taslağı kaydedildi. Henüz kesin teklif veya revizyon oluşturulmadı.");
+      await onReload();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Fiyatlar kaydedilemedi.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAddCustomer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newCustomerName.trim()) return;
+    setBusy(true);
+    setError("");
+    try {
+      const created = await api<Customer>("/api/orders/customers", {
+        method: "POST",
+        body: JSON.stringify({
+          name: newCustomerName,
+          customerType: newCustomerType,
+          country: newCustomerType === "foreign" ? newCustomerCountry : "Türkiye",
+          contact: newCustomerContact,
+          salesRepresentative: newCustomerSalesRepresentative,
+          salesRepresentativeUserId: newCustomerSalesRepresentativeUserId,
+          folderName: newCustomerFolderName,
+          phone: newCustomerPhone,
+          email: newCustomerEmail,
+          addressLine1: newCustomerAddressLine1,
+          addressLine2: newCustomerAddressLine2,
+          address: [newCustomerAddressLine1, newCustomerAddressLine2].filter(Boolean).join(" · "),
+          note: newCustomerNote,
+        }),
+      });
+      setNewCustomerName("");
+      setNewCustomerType("domestic");
+      setNewCustomerCountry("");
+      setNewCustomerContact("");
+      setNewCustomerSalesRepresentative("");
+      setNewCustomerSalesRepresentativeUserId("");
+      setNewCustomerFolderName("");
+      setNewCustomerPhone("");
+      setNewCustomerEmail("");
+      setNewCustomerNote("");
+      setNewCustomerAddressLine1("");
+      setNewCustomerAddressLine2("");
+      setShowCustomerCreate(false);
+      setSuccess("Yeni müşteri oluşturuldu.");
+      await onReload();
+      if (created?.id) {
+        setSelectedCustomerId(created.id);
+        setMobileDetailOpen(true);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Müşteri eklenemedi.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteCustomer = async (id: string) => {
+    if (!window.confirm("Bu müşteriyi silmek istediğinize emin misiniz?")) return;
+    try {
+      await api(`/api/orders/customers/${id}`, { method: "DELETE" });
+      setSuccess("Müşteri silindi.");
+      setMobileDetailOpen(false);
+      await onReload();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Müşteri silinemedi.");
+    }
+  };
+
+  const importCustomersAndPrices = async (file: File) => {
+    setCustomerImporting(true);
+    setError("");
+    setSuccess("");
+    try {
+      const dataSheet = await readSheet(file, "DATA");
+      const foreignPriceSheets = {
+        DEPO: "DepoPrice",
+        ANTREPO_TRANSIT: "AntrepoPrice",
+        ANTREPO_TRANSIT_FALLBACK: "TransitPrice",
+      } as const;
+      const isForeignWorkbook = String(dataSheet[1]?.[4] ?? "").trim().length > 0;
+      let entries: Array<Record<string, unknown>> = [];
+
+      if (isForeignWorkbook) {
+        const byName = new Map<string, Record<string, unknown>>();
+        dataSheet.slice(1).forEach((row) => {
+          const name = String(row[5] ?? "").trim();
+          if (!name) return;
+          const addressLine1 = String(row[7] ?? "").trim();
+          const addressLine2 = String(row[8] ?? "").trim();
+          byName.set(name.toLocaleLowerCase("tr"), {
+            name,
+            country: String(row[4] ?? "").trim(),
+            phone: String(row[6] ?? "").trim().replace(/^__$/, ""),
+            folderName: name,
+            addressLine1,
+            addressLine2: addressLine2.replace(/^__$/, ""),
+            address: [addressLine1, addressLine2.replace(/^__$/, "")].filter(Boolean).join(" · "),
+            customerType: "foreign",
+            prices: {},
+            priceLists: {},
+          });
+        });
+        const sheets = await Promise.all(
+          Object.entries(foreignPriceSheets).map(async ([key, sheetName]) => [key, await readSheet(file, sheetName)] as const),
+        );
+        sheets.forEach(([rawListKey, sheet]) => {
+          const listKey = rawListKey === "ANTREPO_TRANSIT_FALLBACK" ? "ANTREPO_TRANSIT" : rawListKey;
+          const codes = (sheet[1] ?? []).map((value) => String(value ?? "").trim().toLocaleUpperCase("tr"));
+          sheet.slice(2).forEach((row) => {
+            const name = String(row[0] ?? "").trim();
+            if (!name) return;
+            const key = name.toLocaleLowerCase("tr");
+            const entry = byName.get(key) ?? { name, customerType: "foreign", prices: {}, priceLists: {} };
+            const listPrices: Record<string, number> = {};
+            row.slice(1).forEach((value, index) => {
+              const code = codes[index + 1];
+              const price = Number(value);
+              if (code && Number.isFinite(price) && price > 0) listPrices[code] = price;
+            });
+            const priceLists = entry.priceLists as Record<string, Record<string, number>>;
+            const existingPrices = priceLists[listKey] ?? {};
+            priceLists[listKey] = rawListKey === "ANTREPO_TRANSIT_FALLBACK"
+              ? { ...listPrices, ...existingPrices }
+              : listPrices;
+            if (listKey === "DEPO") entry.prices = listPrices;
+            byName.set(key, entry);
+          });
+        });
+        entries = [...byName.values()];
+      } else {
+        const priceSheet = await readSheet(file, "SQMPRICES");
+        const details = new Map<string, Record<string, string>>();
+        dataSheet.slice(1).forEach((row) => {
+          const name = String(row[5] ?? "").trim();
+          if (!name) return;
+          const addressLine1 = String(row[7] ?? "").trim();
+          const addressLine2 = String(row[8] ?? "").trim();
+          details.set(name.toLocaleLowerCase("tr"), {
+            name,
+            contact: String(row[6] ?? "").trim(),
+            salesRepresentative: String(row[3] ?? "").trim(),
+            folderName: String(row[4] ?? "").trim(),
+            addressLine1,
+            addressLine2,
+            address: [addressLine1, addressLine2].filter(Boolean).join(" · "),
+          });
+        });
+        const codes = (priceSheet[1] ?? []).map((value) => String(value ?? "").trim());
+        entries = priceSheet.slice(2).flatMap((row) => {
+          const name = String(row[0] ?? "").trim();
+          if (!name) return [];
+          const detail = details.get(name.toLocaleLowerCase("tr"));
+          const prices: Record<string, number> = {};
+          row.slice(1).forEach((value, index) => {
+            const code = codes[index + 1];
+            const price = Number(value);
+            if (code && Number.isFinite(price) && price > 0) prices[code.toLocaleUpperCase("tr")] = price;
+          });
+          return [{ ...detail, name: detail?.name ?? name, prices }];
+        });
+      }
+      const result = await api<{ imported: number; prices: number }>("/api/orders/customers/import", {
+        method: "POST",
+        body: JSON.stringify({ entries }),
+      });
+      setSuccess(`${result.imported} müşteri ve ${result.prices} özel fiyat Excel'den aktarıldı.`);
+      await onReload();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Müşteri fiyatları aktarılamadı.");
+    } finally {
+      setCustomerImporting(false);
+    }
+  };
+
+  const importCustomerPriceExcel = async (file?: File) => {
+    if (!file || !selectedCustomer) return;
+    setError("");
+    setSuccess("");
+    try {
+      const rows = await readXlsxFile(file);
+      const codeLookup = new Map<string, string>();
+      const nameLookup = new Map<string, string>();
+      for (const product of products) {
+        const canonical = (product.code || product.sku || String(product.id)).trim().toLocaleUpperCase("tr");
+        if (product.code) {
+          codeLookup.set(product.code.trim().toLocaleUpperCase("tr"), canonical);
+          codeLookup.set(product.code.replace(/\s+/g, "").toLocaleUpperCase("tr"), canonical);
+        }
+        if (product.sku) {
+          codeLookup.set(product.sku.trim().toLocaleUpperCase("tr"), canonical);
+          codeLookup.set(product.sku.replace(/\s+/g, "").toLocaleUpperCase("tr"), canonical);
+        }
+        if (product.name) {
+          nameLookup.set(product.name.trim().replace(/\s+/g, " ").toLocaleUpperCase("tr"), canonical);
+        }
+      }
+      const parseExcelPrice = (cell: unknown): number | null => {
+        if (typeof cell === "number") return Number.isFinite(cell) && cell > 0 && cell < 100000 ? Number(cell.toFixed(4)) : null;
+        if (typeof cell !== "string") return null;
+        const cleaned = cell.replace(/[$€₺USDTRYEUR\s]/gi, "").replace(/\.(?=\d{3}(?:\D|$))/g, "").replace(",", ".");
+        if (!/^\d+(\.\d+)?$/.test(cleaned)) return null;
+        const parsed = Number(cleaned);
+        return Number.isFinite(parsed) && parsed > 0 && parsed < 100000 ? Number(parsed.toFixed(4)) : null;
+      };
+      const matchProductCode = (cell: unknown): string => {
+        if (typeof cell !== "string" && typeof cell !== "number") return "";
+        const raw = String(cell).trim().toLocaleUpperCase("tr");
+        if (!raw) return "";
+        const compact = raw.replace(/\s+/g, "");
+        return codeLookup.get(raw) || codeLookup.get(compact) || nameLookup.get(raw.replace(/\s+/g, " ")) || "";
+      };
+      const imported: Record<string, string> = {};
+      for (const row of rows) {
+        if (!Array.isArray(row)) continue;
+        for (let col = 0; col < row.length; col += 1) {
+          const code = matchProductCode(row[col]);
+          if (!code) continue;
+          for (let lookahead = col + 1; lookahead < row.length; lookahead += 1) {
+            if (matchProductCode(row[lookahead])) break;
+            const price = parseExcelPrice(row[lookahead]);
+            if (price !== null) {
+              imported[code] = String(price);
+              col = lookahead;
+              break;
+            }
+          }
+        }
+      }
+      const count = Object.keys(imported).length;
+      if (!count) {
+        setError("Excel dosyasında katalog ürün kodlarıyla eşleşen fiyat bulunamadı.");
+        return;
+      }
+      setActiveDraft((current) => ({ ...current, ...imported }));
+      setSuccess(`Excel'den ${count} ürün fiyatı taslağa aktarıldı. Kalıcı olması için "Kaydet" butonuna basın.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Excel fiyat dosyası okunamadı.");
+    }
+  };
+
+  const copyPricesFromCustomer = () => {
+    if (!selectedCustomer || !copyFromCustomerId) return;
+    const source = customers.find((item) => item.id === copyFromCustomerId);
+    if (!source) return;
+    const sourceDepo = source.priceLists?.DEPO ?? source.prices ?? {};
+    const sourceAntrepo = source.priceLists?.ANTREPO_TRANSIT ?? {};
+    setCustomerPriceDraft(Object.fromEntries(Object.entries(sourceDepo).map(([k, v]) => [k, String(v)])));
+    if (selectedCustomer.customerType === "foreign" && Object.keys(sourceAntrepo).length) {
+      setCustomerAntrepoPriceDraft(Object.fromEntries(Object.entries(sourceAntrepo).map(([k, v]) => [k, String(v)])));
+    }
+    setSuccess(`${source.name} fiyatları taslağa kopyalandı. Kaydetmek için "Kaydet" butonuna basın.`);
+  };
+
+  const applyPercentToDraftPrices = () => {
+    const pct = Number(priceAdjustPercent.replace(",", "."));
+    if (!Number.isFinite(pct) || pct === 0) return;
+    const factor = 1 + pct / 100;
+    setActiveDraft((current) => Object.fromEntries(
+      Object.entries(current).map(([code, raw]) => {
+        const num = Number(String(raw).replace(",", "."));
+        if (!raw || !Number.isFinite(num) || num <= 0) return [code, raw];
+        return [code, (num * factor).toFixed(2)];
+      }),
+    ));
+    setSuccess(`Taslak fiyatlara %${pct > 0 ? `+${pct}` : pct} uygulandı.`);
+  };
+
+  const selectedQuoteRecord = useMemo(() => {
+    if (!selectedCustomer || !selectedQuoteId) return null;
+    return (selectedCustomer.priceQuotes ?? []).find((item) => item.id === selectedQuoteId) ?? null;
+  }, [selectedCustomer, selectedQuoteId]);
+
+  const effectivePdfSource = selectedQuoteRecord ? selectedQuoteRecord.priceSource : priceListPdfSource;
+  const effectivePdfCurrency = selectedQuoteRecord ? selectedQuoteRecord.currency : priceListPdfCurrency;
+  const effectivePdfDate = selectedQuoteRecord ? selectedQuoteRecord.date : priceListPdfDate;
+  const effectivePdfTermsLang = selectedQuoteRecord ? selectedQuoteRecord.termsLanguage : priceListPdfTermsLang;
+  const effectivePdfTerms = selectedQuoteRecord ? selectedQuoteRecord.termsText : priceListPdfTerms;
+  const effectivePdfLayout: PriceListLayoutVariant = selectedQuoteRecord
+    ? (selectedQuoteRecord.layoutVariant || "classic")
+    : priceListPdfLayout;
+
+  const nextRevisionPreviewNumber = useMemo(() => {
+    const existingQuotes = selectedCustomer?.priceQuotes ?? [];
+    const nextRev = existingQuotes.reduce((maxRev, item) => Math.max(maxRev, Number(item.revision) || 0), 0) + 1;
+    return `FT-${priceListPdfDate.replace(/-/g, "").slice(2)}-Rev.${String(nextRev).padStart(2, "0")}`;
+  }, [selectedCustomer?.priceQuotes, priceListPdfDate]);
+
+  const priceListColumns = useMemo(() => {
+    if (selectedQuoteRecord) {
+      return buildPriceListColumnsFromPrices(products, selectedQuoteRecord.prices);
+    }
+    const pdfDraft = selectedCustomer?.customerType === "foreign" && priceListPdfSource === "ANTREPO_TRANSIT"
+      ? customerAntrepoPriceDraft
+      : customerPriceDraft;
+    return buildPriceListColumnsFromPrices(products, pdfDraft);
+  }, [products, selectedCustomer, selectedQuoteRecord, priceListPdfSource, customerPriceDraft, customerAntrepoPriceDraft]);
+
+  const savePriceQuoteSnapshot = async (noteText?: string): Promise<CustomerPriceQuoteRecord | null> => {
+    if (!selectedCustomer || selectedCustomer.id.startsWith("cp-")) return null;
+    const rawDraft = selectedCustomer.customerType === "foreign" && priceListPdfSource === "ANTREPO_TRANSIT"
+      ? customerAntrepoPriceDraft
+      : customerPriceDraft;
+    const snapshotPrices = Object.fromEntries(
+      Object.entries(rawDraft)
+        .map(([code, val]) => [code, Number(String(val).replace(",", "."))] as const)
+        .filter(([, val]) => Number.isFinite(val) && val > 0),
+    );
+    const saved = await api<{ quote: CustomerPriceQuoteRecord; customer: Customer }>(
+      `/api/orders/customers/${encodeURIComponent(selectedCustomer.id)}/price-quotes`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          priceSource: priceListPdfSource,
+          currency: priceListPdfCurrency,
+          termsLanguage: priceListPdfTermsLang,
+          termsText: priceListPdfTerms,
+          layoutVariant: priceListPdfLayout,
+          date: priceListPdfDate,
+          note: (noteText ?? quoteNoteDraft).trim(),
+          prices: snapshotPrices,
+          customerName: customerNameDraft || selectedCustomer.name,
+          customerContact: customerContactDraft,
+          customerPhone: customerPhoneDraft,
+          customerEmail: customerEmailDraft,
+          salesRepresentative: customerSalesRepresentativeDraft,
+          customerCountry: customerCountryDraft,
+          addressLine1: customerAddressLine1Draft,
+          addressLine2: customerAddressLine2Draft,
+        }),
+      },
+    );
+    setQuoteNoteDraft("");
+    await onReload();
+    return saved?.quote ?? null;
+  };
+
+  const downloadPriceListPdf = async (recordOverride?: CustomerPriceQuoteRecord | null) => {
+    const stage = priceListPdfStageRef.current;
+    if (!stage || priceListPdfBusy || !selectedCustomer) return;
+    setPriceListPdfBusy(true);
+    setError("");
+    try {
+      const targetRecord = recordOverride ?? selectedQuoteRecord;
+      let quoteNum = targetRecord?.quoteNumber || nextRevisionPreviewNumber;
+      if (!targetRecord && !selectedCustomer.id.startsWith("cp-") && canEditCustomers) {
+        const created = await savePriceQuoteSnapshot();
+        if (created?.quoteNumber) {
+          quoteNum = created.quoteNumber;
+        }
+      }
+      await renderAndDownloadPriceListPdf(
+        stage,
+        targetRecord?.customerSnapshot?.name || customerNameDraft || selectedCustomer.name || "Musteri",
+        targetRecord?.date || priceListPdfDate,
+        quoteNum,
+      );
+      if (!targetRecord) {
+        setSuccess(`${quoteNum} numaralı fiyat teklifi kaydedildi ve PDF indirildi.`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Fiyat listesi PDF oluşturulamadı.");
+    } finally {
+      setPriceListPdfBusy(false);
+    }
+  };
+
+  const customerHistoryOrders = useMemo(() => {
+    if (!selectedCustomer) return [];
+    const targetName = selectedCustomer.name.trim().toLocaleLowerCase("tr");
+    const byId = new Map<string, Order>();
+    for (const item of [...approvalOrders, ...orders]) {
+      if ((item.customerName || "").trim().toLocaleLowerCase("tr") === targetName) {
+        byId.set(item.id, item);
+      }
+    }
+    return [...byId.values()].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  }, [selectedCustomer, orders, approvalOrders]);
+
+  const canEditCustomers = workflowRole(session.role) === "owner" || Boolean(session.permissions?.includes("counterparties.manage")) || Boolean(session.permissions?.includes("orders.create"));
+
+  return (
+    <section className={`customers-page-workspace ${mobileDetailOpen ? "is-mobile-detail-open" : ""}`}>
+      <aside className="customers-page-sidebar">
+        <div className="customers-sidebar-top">
+          <div className="customers-sidebar-title-row">
+            <div>
+              <h2>Müşteriler</h2>
+              <span>{filteredCustomers.length} / {customers.length} kayıt</span>
+            </div>
+            <div className="customers-sidebar-actions">
+              {canEditCustomers && (
+                <button type="button" className="primary compact-btn" onClick={() => setShowCustomerCreate((v) => !v)}>
+                  <Plus size={15} aria-hidden="true" />
+                  <span>Yeni Müşteri</span>
+                </button>
+              )}
+              {canEditCustomers && (
+                <>
+                  <input
+                    ref={customerImportInputRef}
+                    type="file"
+                    accept=".xlsx,.xlsm"
+                    style={{ display: "none" }}
+                    disabled={customerImporting}
+                    onChange={(event) => {
+                      const file = event.currentTarget.files?.[0];
+                      if (file) void importCustomersAndPrices(file);
+                      event.currentTarget.value = "";
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="secondary compact-btn"
+                    disabled={customerImporting}
+                    onClick={() => customerImportInputRef.current?.click()}
+                    title="Excel'den toplu müşteri ve fiyat listesi aktar"
+                  >
+                    <Download size={14} aria-hidden="true" />
+                    <span>{customerImporting ? "Aktarılıyor…" : "Excel"}</span>
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+          <label className="customers-search-box">
+            <Search size={15} aria-hidden="true" />
+            <input
+              placeholder="Müşteri, yetkili, ülke veya telefon ara…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+            {search && (
+              <button type="button" onClick={() => setSearch("")} aria-label="Aramayı temizle">
+                <X size={14} />
+              </button>
+            )}
+          </label>
+          <div className="customers-filter-row">
+            <div className="customers-type-pills" role="tablist">
+              <button type="button" className={customerTypeFilter === "all" ? "active" : ""} onClick={() => setCustomerTypeFilter("all")}>
+                Tümü ({customers.length})
+              </button>
+              <button type="button" className={customerTypeFilter === "domestic" ? "active" : ""} onClick={() => setCustomerTypeFilter("domestic")}>
+                Yurtiçi ({customers.filter((c) => c.customerType !== "foreign").length})
+              </button>
+              <button type="button" className={customerTypeFilter === "foreign" ? "active" : ""} onClick={() => setCustomerTypeFilter("foreign")}>
+                İhracat ({customers.filter((c) => c.customerType === "foreign").length})
+              </button>
+            </div>
+            <select value={repFilter} onChange={(e) => setRepFilter(e.target.value)} aria-label="Satış temsilcisine göre filtrele">
+              <option value="">Tüm temsilciler</option>
+              {representativeOptions.map((rep) => (
+                <option key={rep.id} value={rep.name}>{rep.name}</option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {showCustomerCreate && (
+          <form onSubmit={handleAddCustomer} className="customer-create-form customers-inline-create">
+            <header>
+              <div>
+                <b>Yeni müşteri kartı</b>
+                <span>{newCustomerType === "foreign" ? "Yurtdışı / İhracat müşterisi" : "Yurtiçi müşteri"}</span>
+              </div>
+              <button type="button" className="icon-button" onClick={() => setShowCustomerCreate(false)} aria-label="Kapat">
+                <X size={16} aria-hidden="true" />
+              </button>
+            </header>
+            <div className="customer-create-type" role="tablist">
+              <button type="button" className={newCustomerType === "domestic" ? "active" : ""} onClick={() => setNewCustomerType("domestic")}>Yurtiçi</button>
+              <button type="button" className={newCustomerType === "foreign" ? "active" : ""} onClick={() => { setNewCustomerType("foreign"); setNewCustomerSalesRepresentative("Ekrem Tiryaki"); setNewCustomerSalesRepresentativeUserId(""); }}>İhracat</button>
+            </div>
+            <div className="customer-create-fields">
+              <label><span>Müşteri adı *</span><input required value={newCustomerName} onChange={(e) => setNewCustomerName(e.target.value)} /></label>
+              {newCustomerType === "foreign" ? (
+                <label><span>Ülke *</span><input required list="customer-page-country-folders" placeholder="Örn. IRAQ" value={newCustomerCountry} onChange={(e) => setNewCustomerCountry(e.target.value)} /><datalist id="customer-page-country-folders"><option value="IRAQ" /><option value="AZERBAIJAN" /><option value="GEORGIA" /><option value="GERMANY" /><option value="LIBYA" /><option value="SYRIA" /></datalist></label>
+              ) : (
+                <label><span>Klasör adı</span><input value={newCustomerFolderName} onChange={(e) => setNewCustomerFolderName(e.target.value)} /></label>
+              )}
+              <label>
+                <span>Satış temsilcisi</span>
+                <select
+                  value={newCustomerType === "foreign" ? "Ekrem Tiryaki" : newCustomerSalesRepresentative}
+                  disabled={newCustomerType === "foreign"}
+                  onChange={(e) => {
+                    const name = e.target.value;
+                    const representative = representativeOptions.find((entry) => entry.name === name);
+                    setNewCustomerSalesRepresentative(name);
+                    setNewCustomerSalesRepresentativeUserId(representative && !representative.id.startsWith("customer-") ? representative.id : "");
+                  }}
+                >
+                  <option value="">Temsilci seçin</option>
+                  {representativeOptions.map((rep) => <option key={rep.id} value={rep.name}>{rep.name}</option>)}
+                </select>
+              </label>
+              <label><span>Yetkili kişi</span><input value={newCustomerContact} onChange={(e) => setNewCustomerContact(e.target.value)} /></label>
+              <label><span>Telefon</span><input type="tel" value={newCustomerPhone} onChange={(e) => setNewCustomerPhone(e.target.value)} /></label>
+              <label><span>E-posta</span><input type="email" value={newCustomerEmail} onChange={(e) => setNewCustomerEmail(e.target.value)} /></label>
+              <label><span>Adres 1</span><input value={newCustomerAddressLine1} onChange={(e) => setNewCustomerAddressLine1(e.target.value)} /></label>
+              <label><span>Adres 2</span><input value={newCustomerAddressLine2} onChange={(e) => setNewCustomerAddressLine2(e.target.value)} /></label>
+            </div>
+            <footer>
+              <button type="button" className="secondary" onClick={() => setShowCustomerCreate(false)}>Vazgeç</button>
+              <button type="submit" className="primary" disabled={busy || !newCustomerName.trim() || (newCustomerType === "foreign" && !newCustomerCountry.trim())}>Müşteriyi kaydet</button>
+            </footer>
+          </form>
+        )}
+
+        <div className="customers-directory-list">
+          {filteredCustomers.map((customer) => {
+            const priceCount = Object.keys(customer.priceLists?.DEPO ?? customer.prices ?? {}).length;
+            const isSelected = selectedCustomer?.id === customer.id;
+            return (
+              <button
+                type="button"
+                key={customer.id}
+                className={`customers-directory-card ${isSelected ? "active" : ""}`}
+                onClick={() => {
+                  setSelectedCustomerId(customer.id);
+                  setMobileDetailOpen(true);
+                }}
+              >
+                <div className="customers-directory-card-main">
+                  <div className="customers-directory-card-title">
+                    <b>{customer.name}</b>
+                    {customer.customerType === "foreign" && (
+                      <span className="customer-type-badge is-export">{customer.country || "İHRACAT"}</span>
+                    )}
+                  </div>
+                  <small>
+                    {[customer.salesRepresentative, customer.contact, customer.phone].filter(Boolean).join(" · ") || customer.address || "İletişim bilgisi yok"}
+                  </small>
+                </div>
+                <span className={`customer-price-count-pill ${priceCount > 0 ? "has-prices" : ""}`}>
+                  {priceCount} fiyat
+                </span>
+              </button>
+            );
+          })}
+          {!filteredCustomers.length && (
+            <div className="customers-directory-empty">
+              Aramanızla eşleşen müşteri bulunamadı.
+            </div>
+          )}
+        </div>
+      </aside>
+
+      <div className="customers-page-main">
+        {selectedCustomer ? (
+          <>
+            <header className={`customers-main-header ${detailSubTab === "prices" ? "is-price-tab" : ""}`}>
+              <div className="customers-main-header-left">
+                <button
+                  type="button"
+                  className="customers-mobile-back-btn"
+                  onClick={() => setMobileDetailOpen(false)}
+                >
+                  <ArrowLeft size={16} aria-hidden="true" />
+                  <span>Müşterilere dön</span>
+                </button>
+                <div className="customers-main-identity">
+                  <div className="customers-main-title-row">
+                    <h1>{customerNameDraft || selectedCustomer.name}</h1>
+                    <span className={`customer-type-badge ${selectedCustomer.customerType === "foreign" ? "is-export" : "is-domestic"}`}>
+                      {selectedCustomer.customerType === "foreign" ? `İhracat · ${customerCountryDraft || selectedCustomer.country || "Yurtdışı"}` : "Yurtiçi Müşteri"}
+                    </span>
+                    <span className="customer-priced-summary-badge">
+                      {pricedProductCount} / {products.length} ürün fiyatlı
+                    </span>
+                  </div>
+                  <p>
+                    {[
+                      customerSalesRepresentativeDraft && `Temsilci: ${customerSalesRepresentativeDraft}`,
+                      customerContactDraft && `Yetkili: ${customerContactDraft}`,
+                      customerPhoneDraft,
+                      [customerAddressLine1Draft, customerAddressLine2Draft].filter(Boolean).join(" · "),
+                    ].filter(Boolean).join(" • ") || "Adres veya iletişim detayı girilmemiş"}
+                  </p>
+                </div>
+              </div>
+              <div className="customers-main-header-actions">
+                <button
+                  type="button"
+                  className="secondary customers-pdf-quote-btn"
+                  disabled={busy}
+                  onClick={() => {
+                    setSelectedQuoteId("");
+                    setPriceListPdfOpen(true);
+                  }}
+                >
+                  <FileText size={16} aria-hidden="true" />
+                  <span>AriX Fiyat Teklifi PDF</span>
+                </button>
+                {canEditCustomers && (
+                  <button
+                    type="button"
+                    className="primary customers-save-btn"
+                    disabled={busy}
+                    onClick={() => void saveCustomerPrices()}
+                  >
+                    <Check size={16} aria-hidden="true" />
+                    <span>{busy ? "Kaydediliyor…" : "Fiyat taslağını kaydet"}</span>
+                  </button>
+                )}
+              </div>
+            </header>
+
+            {error && <div className="customers-alert is-error">{error}</div>}
+            {success && <div className="customers-alert is-success">✓ {success}</div>}
+
+            <div className="customers-subtabs" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={detailSubTab === "prices"}
+                className={detailSubTab === "prices" ? "active" : ""}
+                onClick={() => setDetailSubTab("prices")}
+              >
+                <CircleDollarSign size={15} aria-hidden="true" />
+                <span>Fiyat Listesi ({pricedProductCount})</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={detailSubTab === "quotes"}
+                className={detailSubTab === "quotes" ? "active" : ""}
+                onClick={() => {
+                  setDetailSubTab("quotes");
+                  setSelectedQuoteId("");
+                }}
+              >
+                <FileText size={15} aria-hidden="true" />
+                <span>Fiyat Teklifi & Revizyonlar ({selectedCustomer.priceQuotes?.length ?? 0})</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={detailSubTab === "info"}
+                className={detailSubTab === "info" ? "active" : ""}
+                onClick={() => setDetailSubTab("info")}
+              >
+                <UserRound size={15} aria-hidden="true" />
+                <span>Müşteri Bilgileri</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={detailSubTab === "history"}
+                className={detailSubTab === "history" ? "active" : ""}
+                onClick={() => setDetailSubTab("history")}
+              >
+                <Layers3 size={15} aria-hidden="true" />
+                <span>Sipariş & Form Geçmişi ({customerHistoryOrders.length})</span>
+              </button>
+            </div>
+
+            {detailSubTab === "prices" && (
+              <div className="customers-prices-workspace">
+                <div className="customers-mobile-price-hero">
+                  <div>
+                    <small>FİYAT GİRİŞİ</small>
+                    <b>{customerPriceTargetList === "ANTREPO_TRANSIT" ? "Antrepo / Transit" : "Depo fiyatları"}</b>
+                    <span>{pricedProductCount} ürün fiyatlı · {draftChangeCount ? `${draftChangeCount} kaydedilmemiş değişiklik` : "Taslak güncel"}</span>
+                  </div>
+                  <span className={draftChangeCount ? "is-dirty" : "is-saved"}>{draftChangeCount ? "Taslak" : "Kayıtlı"}</span>
+                </div>
+                <div className="customers-bulk-toolbar">
+                  {selectedCustomer.customerType === "foreign" && (
+                    <div className="customers-price-list-switcher" role="tablist">
+                      <button
+                        type="button"
+                        className={customerPriceTargetList === "DEPO" ? "active" : ""}
+                        onClick={() => setCustomerPriceTargetList("DEPO")}
+                      >
+                        Depo Fiyatı ({Object.keys(customerPriceDraft).filter((k) => Number(customerPriceDraft[k]) > 0).length})
+                      </button>
+                      <button
+                        type="button"
+                        className={customerPriceTargetList === "ANTREPO_TRANSIT" ? "active" : ""}
+                        onClick={() => setCustomerPriceTargetList("ANTREPO_TRANSIT")}
+                      >
+                        Antrepo / Transit ({Object.keys(customerAntrepoPriceDraft).filter((k) => Number(customerAntrepoPriceDraft[k]) > 0).length})
+                      </button>
+                    </div>
+                  )}
+
+                  <label className="customers-product-filter">
+                    <Search size={14} aria-hidden="true" />
+                    <input
+                      placeholder="Ürün kodu veya adıyla filtrele…"
+                      value={productSearch}
+                      onChange={(e) => setProductSearch(e.target.value)}
+                    />
+                  </label>
+
+                  <button
+                    type="button"
+                    className={`customers-mobile-tools-toggle ${mobilePriceToolsOpen ? "active" : ""}`}
+                    onClick={() => setMobilePriceToolsOpen((current) => !current)}
+                    aria-expanded={mobilePriceToolsOpen}
+                  >
+                    <Settings2 size={15} aria-hidden="true" />
+                    <span>Toplu işlemler</span>
+                    <ChevronDown size={14} aria-hidden="true" />
+                  </button>
+
+                  <div className={`customers-bulk-actions-row ${mobilePriceToolsOpen ? "is-mobile-open" : ""}`}>
+                    <input
+                      ref={customerPriceExcelInputRef}
+                      type="file"
+                      accept=".xlsx,.xls"
+                      style={{ display: "none" }}
+                      onChange={(event) => {
+                        void importCustomerPriceExcel(event.target.files?.[0]);
+                        event.currentTarget.value = "";
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="secondary compact-btn"
+                      disabled={busy}
+                      onClick={() => customerPriceExcelInputRef.current?.click()}
+                    >
+                      <Download size={14} aria-hidden="true" />
+                      <span>Excel'den Fiyat Yükle</span>
+                    </button>
+
+                    <div className="customers-bulk-inline-control">
+                      <select value={copyFromCustomerId} onChange={(e) => setCopyFromCustomerId(e.target.value)}>
+                        <option value="">Başka müşteriden kopyala…</option>
+                        {customers
+                          .filter((item) => item.id !== selectedCustomer.id && Object.keys(item.priceLists?.DEPO ?? item.prices ?? {}).length > 0)
+                          .map((item) => (
+                            <option key={item.id} value={item.id}>{item.name}</option>
+                          ))}
+                      </select>
+                      <button type="button" className="secondary compact-btn" disabled={busy || !copyFromCustomerId} onClick={copyPricesFromCustomer}>
+                        Kopyala
+                      </button>
+                    </div>
+
+                    <div className="customers-bulk-inline-control">
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={priceAdjustPercent}
+                        onChange={(e) => setPriceAdjustPercent(e.target.value)}
+                        placeholder="% Zam / İndirim (örn. 5, -10)"
+                      />
+                      <button type="button" className="secondary compact-btn" disabled={busy || !priceAdjustPercent.trim()} onClick={applyPercentToDraftPrices}>
+                        % Uygula
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="customers-mobile-category-menu">
+                  <div className="customers-mobile-category-rail" role="tablist" aria-label="Ürün grupları">
+                    <button
+                      type="button"
+                      className={activePriceCategory === "all" ? "active" : ""}
+                      onClick={() => setActivePriceCategory("all")}
+                    >
+                      Tümü <span>{groupedProductCategories.reduce((sum, group) => sum + group.items.length, 0)}</span>
+                    </button>
+                    {groupedProductCategories.map((group) => (
+                      <button
+                        type="button"
+                        key={group.title}
+                        className={activePriceCategory === group.title ? "active" : ""}
+                        onClick={() => setActivePriceCategory(group.title)}
+                      >
+                        {group.title} <span>{group.items.length}</span>
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    className={`customers-priced-only-toggle ${showOnlyPricedProducts ? "active" : ""}`}
+                    onClick={() => setShowOnlyPricedProducts((current) => !current)}
+                  >
+                    <Check size={14} aria-hidden="true" />
+                    Fiyatlılar
+                  </button>
+                </div>
+
+                <div className="customers-category-grid">
+                  {visibleProductCategories.map((group) => {
+                    const isCollapsed = Boolean(collapsedCategories[group.title]);
+                    const pricedInGroup = group.items.filter((item) => Number(String(activeDraft[item.code] ?? "").replace(",", ".")) > 0).length;
+                    return (
+                      <section className={`customer-category-card ${isCollapsed ? "is-collapsed" : ""}`} key={group.title}>
+                        <header className="customer-category-card-header">
+                          <button
+                            type="button"
+                            className="customer-category-toggle"
+                            onClick={() => setCollapsedCategories((curr) => ({ ...curr, [group.title]: !curr[group.title] }))}
+                          >
+                            <ChevronDown className={`category-chevron ${isCollapsed ? "is-collapsed" : ""}`} size={16} />
+                            <div>
+                              <b>{group.title}</b>
+                              <small>{pricedInGroup} / {group.items.length} ürün fiyatlı</small>
+                            </div>
+                          </button>
+                          <div className="customer-category-bulk-box">
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              placeholder="Grup fiyatı ($/m²)"
+                              value={groupPriceInputs[group.title] ?? ""}
+                              onChange={(e) => setGroupPriceInputs((curr) => ({ ...curr, [group.title]: e.target.value }))}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.preventDefault();
+                                  applyGroupBulkPrice(group.title, group.items);
+                                }
+                              }}
+                            />
+                            <button
+                              type="button"
+                              className="secondary compact-btn"
+                              disabled={!groupPriceInputs[group.title]?.trim()}
+                              onClick={() => applyGroupBulkPrice(group.title, group.items)}
+                            >
+                              Gruba uygula
+                            </button>
+                          </div>
+                        </header>
+                        {!isCollapsed && (
+                          <div className="customer-category-products">
+                            {group.items.map(({ product, code }) => {
+                              const val = activeDraft[code] ?? "";
+                              return (
+                                <label className={`customer-product-price-row ${Number(String(val).replace(",", ".")) > 0 ? "is-priced" : ""}`} key={product.id}>
+                                  <span className="customer-product-meta">
+                                    <b>{code}</b>
+                                    <small>{product.name}</small>
+                                  </span>
+                                  <div className="customer-product-input-wrap">
+                                    <input
+                                      type="text"
+                                      inputMode="decimal"
+                                      placeholder="—"
+                                      value={val}
+                                      onChange={(event) => setActiveDraft((current) => ({ ...current, [code]: event.target.value }))}
+                                    />
+                                    {val && (
+                                      <button
+                                        type="button"
+                                        className="customer-product-price-clear"
+                                        aria-label={`${product.name} fiyatını temizle`}
+                                        onClick={() => setActiveDraft((current) => {
+                                          const next = { ...current };
+                                          delete next[code];
+                                          return next;
+                                        })}
+                                      >
+                                        <X size={12} aria-hidden="true" />
+                                      </button>
+                                    )}
+                                    <em>$/m²</em>
+                                  </div>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </section>
+                    );
+                  })}
+                  {!visibleProductCategories.length && (
+                    <div className="customers-price-empty-state">
+                      <Search size={22} aria-hidden="true" />
+                      <b>Ürün bulunamadı</b>
+                      <span>Aramayı veya “Fiyatlılar” filtresini temizleyin.</span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="customers-mobile-price-dock">
+                  <div>
+                    <b>{pricedProductCount} fiyat</b>
+                    <span>{draftChangeCount ? `${draftChangeCount} değişiklik kaydedilmedi` : "Taslak güncel"}</span>
+                  </div>
+                  {canEditCustomers && (
+                    <button type="button" className="secondary" disabled={busy || draftChangeCount === 0} onClick={() => void saveCustomerPrices()}>
+                      <Check size={16} aria-hidden="true" />
+                      <span>{busy ? "Kaydediliyor…" : "Taslağı kaydet"}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="primary"
+                    onClick={() => {
+                      setSelectedQuoteId("");
+                      setDetailSubTab("quotes");
+                    }}
+                  >
+                    <FileText size={16} aria-hidden="true" />
+                    <span>Teklife geç</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {detailSubTab === "quotes" && (
+              <div className="customers-quotes-workspace">
+                <div className="customers-quotes-layout">
+                  <aside className="customers-quotes-sidebar">
+                    <div className="customers-quotes-sidebar-header">
+                      <div>
+                        <b>Kayıtlı Teklif & Revizyonlar</b>
+                        <small>{selectedCustomer.priceQuotes?.length ?? 0} kayıtlı versiyon</small>
+                      </div>
+                      <button
+                        type="button"
+                        className={`secondary compact-btn ${!selectedQuoteId ? "active" : ""}`}
+                        onClick={() => setSelectedQuoteId("")}
+                      >
+                        <Plus size={14} aria-hidden="true" />
+                        <span>Güncel Teklif</span>
+                      </button>
+                    </div>
+
+                    <div className="customers-quotes-list">
+                      <button
+                        type="button"
+                        className={`customer-quote-rev-card is-live ${!selectedQuoteId ? "active" : ""}`}
+                        onClick={() => setSelectedQuoteId("")}
+                      >
+                        <div className="customer-quote-rev-top">
+                          <b>{nextRevisionPreviewNumber}</b>
+                          <span className="quote-rev-badge is-live">Güncel Taslak</span>
+                        </div>
+                        <small>{pricedProductCount} fiyatlı ürün · Fiyatı olmayanlar gizli</small>
+                      </button>
+
+                      {(selectedCustomer.priceQuotes ?? []).map((qItem, idx) => {
+                        const isActive = selectedQuoteId === qItem.id;
+                        const isLatestSent = idx === 0;
+                        const changeCount = qItem.changes?.length ?? 0;
+                        const langLabel = PRICE_LIST_TERMS_LANGUAGES.find((l) => l.code === qItem.termsLanguage)?.label ?? "Türkçe";
+                        return (
+                          <button
+                            type="button"
+                            key={qItem.id}
+                            className={`customer-quote-rev-card ${isActive ? "active" : ""}`}
+                            onClick={() => setSelectedQuoteId(qItem.id)}
+                          >
+                            <div className="customer-quote-rev-top">
+                              <b>{qItem.quoteNumber}</b>
+                              <span className={`quote-rev-badge ${isLatestSent ? "is-latest" : "is-archived"}`}>
+                                {isLatestSent ? "Son Kayıt" : `Rev.${String(qItem.revision).padStart(2, "0")}`}
+                              </span>
+                            </div>
+                            <div className="customer-quote-rev-meta">
+                              <span>{new Date(qItem.createdAt).toLocaleString("tr-TR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" })}</span>
+                              <span>· {qItem.createdBy}</span>
+                            </div>
+                            <div className="customer-quote-rev-tags">
+                              <span>{qItem.pricedCount} ürün</span>
+                              <span>{qItem.currency}/m²</span>
+                              <span>{langLabel}</span>
+                              <span>{qItem.layoutVariant === "corporate" ? "AriX Kurumsal" : "Klasik Kartela"}</span>
+                              {changeCount > 0 && (
+                                <em className="quote-change-pill">{changeCount} fiyat farkı</em>
+                              )}
+                            </div>
+                            {qItem.note && <p className="customer-quote-rev-note">{qItem.note}</p>}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </aside>
+
+                  <div className="customers-quotes-main">
+                    {selectedQuoteRecord ? (
+                      <div className="customer-quote-snapshot-banner">
+                        <div className="customer-quote-snapshot-info">
+                          <div>
+                            <span className="quote-rev-badge is-latest">{selectedQuoteRecord.quoteNumber}</span>
+                            <b>{new Date(selectedQuoteRecord.createdAt).toLocaleString("tr-TR")} tarihinde {selectedQuoteRecord.createdBy} tarafından kaydedildi</b>
+                          </div>
+                          <small>
+                            Bu görünüm müşteriye gönderilen / kaydedilen geçmiş revizyonun birebir kopyasıdır ({selectedQuoteRecord.pricedCount} fiyatlı ürün · {selectedQuoteRecord.currency}/m² · {selectedQuoteRecord.priceSource === "ANTREPO_TRANSIT" ? "Antrepo / Transit" : "Depo Teslim"}).
+                            {selectedQuoteRecord.note ? ` Not: ${selectedQuoteRecord.note}` : ""}
+                          </small>
+                        </div>
+                        <div className="customer-quote-snapshot-actions">
+                          <span className="quote-rev-badge is-archived">
+                            {effectivePdfLayout === "corporate" ? "AriX Kurumsal" : "Klasik Kartela"}
+                          </span>
+                          <button
+                            type="button"
+                            className="secondary compact-btn"
+                            onClick={() => setSelectedQuoteId("")}
+                          >
+                            Güncel taslağa dön
+                          </button>
+                          <button
+                            type="button"
+                            className="primary compact-btn"
+                            disabled={priceListPdfBusy}
+                            onClick={() => void downloadPriceListPdf(selectedQuoteRecord)}
+                          >
+                            <Download size={14} aria-hidden="true" />
+                            <span>{priceListPdfBusy ? "Hazırlanıyor…" : `${selectedQuoteRecord.quoteNumber} PDF İndir`}</span>
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="customer-quote-live-controls">
+                        <div className="price-list-layout-choice-panel">
+                          <div className="price-list-layout-choice-heading">
+                            <span>1</span>
+                            <div>
+                              <b>Teklif görünümünü seç</b>
+                              <small>Kaydedilen teklif daha sonra bu görünümle açılır ve PDF'e aynı şekilde aktarılır.</small>
+                            </div>
+                          </div>
+                          <div className="price-list-layout-choice-grid" role="group" aria-label="Teklif görünümü">
+                            <button
+                              type="button"
+                              className={priceListPdfLayout === "classic" ? "active" : ""}
+                              onClick={() => setPriceListPdfLayout("classic")}
+                            >
+                              <FileText size={20} aria-hidden="true" />
+                              <span><b>Klasik Kartela</b><small>Sade, kompakt ve hızlı fiyat listesi</small></span>
+                              <i>{priceListPdfLayout === "classic" ? <Check size={14} /> : "1"}</i>
+                            </button>
+                            <button
+                              type="button"
+                              className={priceListPdfLayout === "corporate" ? "active" : ""}
+                              onClick={() => setPriceListPdfLayout("corporate")}
+                            >
+                              <Building2 size={20} aria-hidden="true" />
+                              <span><b>AriX Kurumsal</b><small>Kaşeli, zaman damgalı ve kurumsal sunum</small></span>
+                              <i>{priceListPdfLayout === "corporate" ? <Check size={14} /> : "2"}</i>
+                            </button>
+                          </div>
+                        </div>
+                        <div className="price-list-pdf-controls">
+                          {selectedCustomer.customerType === "foreign" && (
+                            <label>
+                              <span>Fiyat listesi</span>
+                              <select value={priceListPdfSource} onChange={(e) => setPriceListPdfSource(e.target.value as "DEPO" | "ANTREPO_TRANSIT")}>
+                                <option value="DEPO">Depo fiyatı</option>
+                                <option value="ANTREPO_TRANSIT">Antrepo / Transit</option>
+                              </select>
+                            </label>
+                          )}
+                          <label>
+                            <span>Para birimi</span>
+                            <select value={priceListPdfCurrency} onChange={(e) => setPriceListPdfCurrency(e.target.value as "USD" | "EUR" | "TRY")}>
+                              <option value="USD">USD ($/m²)</option>
+                              <option value="EUR">EUR (€/m²)</option>
+                              <option value="TRY">TRY (₺/m²)</option>
+                            </select>
+                          </label>
+                          <label>
+                            <span>Teklif tarihi</span>
+                            <input type="date" value={priceListPdfDate} onChange={(e) => setPriceListPdfDate(e.target.value)} />
+                          </label>
+                          <label style={{ flex: "1 1 180px" }}>
+                            <span>Revizyon notu (opsiyonel)</span>
+                            <input
+                              type="text"
+                              placeholder="Örn. Müşteriye WhatsApp ile gönderildi"
+                              value={quoteNoteDraft}
+                              onChange={(e) => setQuoteNoteDraft(e.target.value)}
+                            />
+                          </label>
+                          {canEditCustomers && !selectedCustomer.id.startsWith("cp-") && (
+                            <button
+                              type="button"
+                              className="secondary"
+                              disabled={priceListPdfBusy}
+                              onClick={async () => {
+                                setPriceListPdfBusy(true);
+                                setError("");
+                                try {
+                                  const created = await savePriceQuoteSnapshot();
+                                  if (created) {
+                                    setSuccess(`${created.quoteNumber} numaralı fiyat teklifi geçmişe kaydedildi.`);
+                                  }
+                                } catch (err) {
+                                  setError(err instanceof Error ? err.message : "Teklif kaydedilemedi.");
+                                } finally {
+                                  setPriceListPdfBusy(false);
+                                }
+                              }}
+                            >
+                              <Check size={15} aria-hidden="true" />
+                              <span> Sadece Teklifi Kaydet</span>
+                            </button>
+                          )}
+                          <button type="button" className="primary" disabled={priceListPdfBusy} onClick={() => void downloadPriceListPdf()}>
+                            <Download aria-hidden="true" /> {priceListPdfBusy ? "PDF hazırlanıyor…" : "Teklifi Kaydet & PDF İndir"}
+                          </button>
+                        </div>
+
+                        <div className="field price-list-terms-field" style={{ marginBottom: 10 }}>
+                          <div className="price-list-terms-toolbar">
+                            <span>Genel koşullar (PDF alt metni · Fiyatı girilmeyen ürünler Seçenek A gereği teklifte gizlenir)</span>
+                            <div className="price-list-terms-lang-pills" role="group" aria-label="Genel koşullar dili">
+                              {PRICE_LIST_TERMS_LANGUAGES.map((item) => {
+                                const isActive = priceListPdfTermsLang === item.code;
+                                const isCustomized = (priceListPdfTermsByLang[item.code] ?? "").trim() !== item.defaultText.trim();
+                                return (
+                                  <button
+                                    key={item.code}
+                                    type="button"
+                                    className={`price-list-terms-lang-btn ${isActive ? "active" : ""}`}
+                                    onClick={() => setPriceListPdfTermsLang(item.code)}
+                                    title={`${item.label}${isCustomized ? " (Özel düzenlenmiş metin)" : ""}`}
+                                  >
+                                    <span>{item.label}</span>
+                                    {isCustomized && <i className="price-list-terms-custom-dot" aria-hidden="true" />}
+                                  </button>
+                                );
+                              })}
+                              {(() => {
+                                const activeLangMeta = PRICE_LIST_TERMS_LANGUAGES.find((item) => item.code === priceListPdfTermsLang) ?? PRICE_LIST_TERMS_LANGUAGES[0];
+                                const isActiveCustomized = priceListPdfTerms.trim() !== activeLangMeta.defaultText.trim();
+                                if (!isActiveCustomized) return null;
+                                return (
+                                  <button
+                                    type="button"
+                                    className="price-list-terms-reset-btn"
+                                    onClick={() => setPriceListPdfTerms(activeLangMeta.defaultText)}
+                                  >
+                                    Varsayılan metne dön
+                                  </button>
+                                );
+                              })()}
+                            </div>
+                          </div>
+                          <textarea rows={3} value={priceListPdfTerms} onChange={(e) => setPriceListPdfTerms(e.target.value)} />
+                        </div>
+                      </div>
+                    )}
+
+                    {selectedQuoteRecord && (selectedQuoteRecord.changes?.length ?? 0) > 0 && (
+                      <details className="customer-quote-diff-panel" open>
+                        <summary>
+                          <b>Bu Revizyondaki Fiyat Değişiklikleri ({selectedQuoteRecord.changes?.length} ürün)</b>
+                          <small>Bir önceki kayıtlı teklife göre fark tablosu</small>
+                        </summary>
+                        <div className="customer-quote-diff-grid">
+                          {selectedQuoteRecord.changes!.map((chg) => {
+                            const sym = selectedQuoteRecord.currency === "EUR" ? "€" : selectedQuoteRecord.currency === "TRY" ? "₺" : "$";
+                            return (
+                              <div className={`customer-quote-diff-item is-${chg.kind}`} key={chg.code}>
+                                <span className="diff-code">{chg.code}</span>
+                                <span className="diff-name">{chg.name}</span>
+                                <span className="diff-prices">
+                                  {chg.oldPrice !== null ? <s>{sym}{chg.oldPrice.toFixed(2)}</s> : <em>Yeni</em>}
+                                  {" → "}
+                                  <b>{chg.newPrice !== null ? `${sym}${chg.newPrice.toFixed(2)}` : "Kaldırıldı"}</b>
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </details>
+                    )}
+
+                    <div className="price-list-pdf-preview-scroll">
+                      <PriceListPdfDocumentPages
+                        stageRef={priceListPdfStageRef}
+                        printSettings={printSettings}
+                        selectedCustomer={selectedCustomer}
+                        customerName={selectedQuoteRecord?.customerSnapshot?.name || customerNameDraft}
+                        customerContact={selectedQuoteRecord?.customerSnapshot?.contact ?? customerContactDraft}
+                        customerPhone={selectedQuoteRecord?.customerSnapshot?.phone ?? customerPhoneDraft}
+                        customerEmail={selectedQuoteRecord?.customerSnapshot?.email ?? customerEmailDraft}
+                        customerSalesRepresentative={selectedQuoteRecord?.customerSnapshot?.salesRepresentative ?? customerSalesRepresentativeDraft}
+                        customerCountry={selectedQuoteRecord?.customerSnapshot?.country ?? customerCountryDraft}
+                        customerAddressLine1={selectedQuoteRecord?.customerSnapshot?.addressLine1 ?? customerAddressLine1Draft}
+                        customerAddressLine2={selectedQuoteRecord?.customerSnapshot?.addressLine2 ?? customerAddressLine2Draft}
+                        priceListPdfSource={effectivePdfSource}
+                        priceListPdfCurrency={effectivePdfCurrency}
+                        priceListPdfDate={effectivePdfDate}
+                        priceListPdfTerms={effectivePdfTerms}
+                        priceListPdfTermsLang={effectivePdfTermsLang}
+                        priceListColumns={priceListColumns}
+                        quoteNumberOverride={selectedQuoteRecord?.quoteNumber || nextRevisionPreviewNumber}
+                        layoutVariant={effectivePdfLayout}
+                        timestampOverride={selectedQuoteRecord?.createdAt}
+                        recordedByOverride={selectedQuoteRecord?.createdBy || session.name}
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {detailSubTab === "info" && (
+              <div className="customers-info-workspace">
+                <div className="customers-info-card">
+                  <h3>Müşteri Kartı ve İletişim Bilgileri</h3>
+                  <div className="customer-detail-fields">
+                    <label>
+                      <span>Müşteri adı</span>
+                      <input value={customerNameDraft} onChange={(event) => setCustomerNameDraft(event.target.value)} />
+                    </label>
+                    <label>
+                      <span>Satış temsilcisi</span>
+                      <select
+                        value={customerSalesRepresentativeDraft}
+                        onChange={(event) => {
+                          const name = event.target.value;
+                          const representative = representativeOptions.find((entry) => entry.name === name);
+                          setCustomerSalesRepresentativeDraft(name);
+                          setCustomerSalesRepresentativeUserIdDraft(representative && !representative.id.startsWith("customer-") ? representative.id : "");
+                        }}
+                      >
+                        <option value="">Temsilci seçin</option>
+                        {representativeOptions.map((representative) => (
+                          <option key={representative.id} value={representative.name}>{representative.name}</option>
+                        ))}
+                      </select>
+                    </label>
+                    {selectedCustomer.customerType === "foreign" && (
+                      <label>
+                        <span>Ülke klasörü</span>
+                        <input list="customer-page-country-folders" value={customerCountryDraft} onChange={(event) => setCustomerCountryDraft(event.target.value)} />
+                      </label>
+                    )}
+                    <label>
+                      <span>Klasör adı</span>
+                      <input value={customerFolderNameDraft} onChange={(event) => setCustomerFolderNameDraft(event.target.value)} />
+                    </label>
+                    <label>
+                      <span>Şirket yetkilisi</span>
+                      <input value={customerContactDraft} onChange={(event) => setCustomerContactDraft(event.target.value)} />
+                    </label>
+                    <label>
+                      <span>Telefon</span>
+                      <input type="tel" value={customerPhoneDraft} onChange={(event) => setCustomerPhoneDraft(event.target.value)} placeholder="Telefon numarası" />
+                    </label>
+                    <label>
+                      <span>E-posta</span>
+                      <input type="email" value={customerEmailDraft} onChange={(event) => setCustomerEmailDraft(event.target.value)} placeholder="E-posta adresi" />
+                    </label>
+                    <label>
+                      <span>Adres satırı 1</span>
+                      <input value={customerAddressLine1Draft} onChange={(event) => setCustomerAddressLine1Draft(event.target.value)} />
+                    </label>
+                    <label>
+                      <span>Adres satırı 2</span>
+                      <input value={customerAddressLine2Draft} onChange={(event) => setCustomerAddressLine2Draft(event.target.value)} />
+                    </label>
+                  </div>
+                  <div className="customers-info-footer">
+                    {!selectedCustomer.id.startsWith("cp-") && canEditCustomers && (
+                      <button
+                        type="button"
+                        className="danger-quiet"
+                        onClick={() => void handleDeleteCustomer(selectedCustomer.id)}
+                      >
+                        <Trash2 size={15} aria-hidden="true" />
+                        <span>Müşteriyi sil</span>
+                      </button>
+                    )}
+                    {canEditCustomers && (
+                      <button type="button" className="primary" disabled={busy} onClick={() => void saveCustomerPrices()}>
+                        Bilgileri kaydet
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {detailSubTab === "history" && (
+              <div className="customers-history-workspace">
+                {customerHistoryOrders.length > 0 ? (
+                  <div className="customers-history-list">
+                    {customerHistoryOrders.map((ord) => (
+                      <article className="customers-history-card" key={ord.id}>
+                        <div className="customers-history-main">
+                          <div className="customers-history-title">
+                            <b>{ord.number}</b>
+                            <span className={`status-pill status-${ord.status}`}>
+                              {ord.status === "new" ? "Yeni" : ord.status === "preparing" ? "Hazırlanıyor" : ord.status === "ready" ? "Hazır" : ord.status === "delivered" ? "Teslim Edildi" : ord.status}
+                            </span>
+                            {ord.approvalForm?.proformaNumber && (
+                              <span className="customer-type-badge is-domestic">{ord.approvalForm.proformaNumber}</span>
+                            )}
+                          </div>
+                          <small>
+                            {new Date(ord.createdAt).toLocaleString("tr-TR")} · {ord.items.length} kalem ürün
+                          </small>
+                        </div>
+                        <div className="customers-history-actions">
+                          {ord.approvalForm && (
+                            <button type="button" className="secondary compact-btn" onClick={() => onOpenForm(ord)}>
+                              <FileText size={14} aria-hidden="true" />
+                              <span>Sipariş Formu</span>
+                            </button>
+                          )}
+                          <button type="button" className="secondary compact-btn" onClick={() => onOpenOrder(ord)}>
+                            <Eye size={14} aria-hidden="true" />
+                            <span>Sipariş Detayı</span>
+                          </button>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="customers-directory-empty">
+                    Bu müşteriye ait aktif sipariş veya sipariş formu kaydı bulunamadı.
+                  </div>
+                )}
+              </div>
+            )}
+          </>
+        ) : (
+          <div className="customers-directory-empty">
+            Sol listeden bir müşteri seçin veya yeni müşteri ekleyin.
+          </div>
+        )}
+      </div>
+
+      {priceListPdfOpen && selectedCustomer && (
+        <Modal
+          title="AriX Fiyat Teklifi PDF"
+          subtitle={`${customerNameDraft || selectedCustomer.name} · 3 sütunlu A4 fiyat teklifi`}
+          onClose={() => !priceListPdfBusy && setPriceListPdfOpen(false)}
+          className="price-list-pdf-modal"
+        >
+          <div className="price-list-pdf-controls">
+            <div className="price-list-layout-field">
+              <span>Belge görünümü</span>
+              <div className="price-list-layout-switch" role="group" aria-label="Belge görünümü">
+                <button
+                  type="button"
+                  className={`price-list-layout-btn ${priceListPdfLayout === "classic" ? "active" : ""}`}
+                  onClick={() => setPriceListPdfLayout("classic")}
+                >
+                  1. Klasik Kartela
+                </button>
+                <button
+                  type="button"
+                  className={`price-list-layout-btn ${priceListPdfLayout === "corporate" ? "active" : ""}`}
+                  onClick={() => setPriceListPdfLayout("corporate")}
+                >
+                  2. AriX Kurumsal (Kaşeli & Zaman Damgalı)
+                </button>
+              </div>
+            </div>
+            {selectedCustomer.customerType === "foreign" && (
+              <label>
+                <span>Fiyat listesi</span>
+                <select value={priceListPdfSource} onChange={(e) => setPriceListPdfSource(e.target.value as "DEPO" | "ANTREPO_TRANSIT")}>
+                  <option value="DEPO">Depo fiyatı</option>
+                  <option value="ANTREPO_TRANSIT">Antrepo / Transit</option>
+                </select>
+              </label>
+            )}
+            <label>
+              <span>Para birimi</span>
+              <select value={priceListPdfCurrency} onChange={(e) => setPriceListPdfCurrency(e.target.value as "USD" | "EUR" | "TRY")}>
+                <option value="USD">USD ($/m²)</option>
+                <option value="EUR">EUR (€/m²)</option>
+                <option value="TRY">TRY (₺/m²)</option>
+              </select>
+            </label>
+            <label>
+              <span>Teklif tarihi</span>
+              <input type="date" value={priceListPdfDate} onChange={(e) => setPriceListPdfDate(e.target.value)} />
+            </label>
+            <button type="button" className="primary" disabled={priceListPdfBusy} onClick={() => void downloadPriceListPdf()}>
+              <Download aria-hidden="true" /> {priceListPdfBusy ? "PDF hazırlanıyor…" : "PDF İndir"}
+            </button>
+          </div>
+          <div className="field price-list-terms-field" style={{ marginBottom: 10 }}>
+            <div className="price-list-terms-toolbar">
+              <span>Genel koşullar (PDF alt metni)</span>
+              <div className="price-list-terms-lang-pills" role="group" aria-label="Genel koşullar dili">
+                {PRICE_LIST_TERMS_LANGUAGES.map((item) => {
+                  const isActive = priceListPdfTermsLang === item.code;
+                  const isCustomized = (priceListPdfTermsByLang[item.code] ?? "").trim() !== item.defaultText.trim();
+                  return (
+                    <button
+                      key={item.code}
+                      type="button"
+                      className={`price-list-terms-lang-btn ${isActive ? "active" : ""}`}
+                      onClick={() => setPriceListPdfTermsLang(item.code)}
+                      title={`${item.label}${isCustomized ? " (Özel düzenlenmiş metin)" : ""}`}
+                    >
+                      <span>{item.label}</span>
+                      {isCustomized && <i className="price-list-terms-custom-dot" aria-hidden="true" />}
+                    </button>
+                  );
+                })}
+                {(() => {
+                  const activeLangMeta = PRICE_LIST_TERMS_LANGUAGES.find((item) => item.code === priceListPdfTermsLang) ?? PRICE_LIST_TERMS_LANGUAGES[0];
+                  const isActiveCustomized = priceListPdfTerms.trim() !== activeLangMeta.defaultText.trim();
+                  if (!isActiveCustomized) return null;
+                  return (
+                    <button
+                      type="button"
+                      className="price-list-terms-reset-btn"
+                      onClick={() => setPriceListPdfTerms(activeLangMeta.defaultText)}
+                    >
+                      Varsayılan metne dön
+                    </button>
+                  );
+                })()}
+              </div>
+            </div>
+            <textarea rows={3} value={priceListPdfTerms} onChange={(e) => setPriceListPdfTerms(e.target.value)} />
+          </div>
+          <div className="price-list-pdf-preview-scroll">
+            <PriceListPdfDocumentPages
+              stageRef={priceListPdfStageRef}
+              printSettings={printSettings}
+              selectedCustomer={selectedCustomer}
+              customerName={customerNameDraft}
+              customerContact={customerContactDraft}
+              customerPhone={customerPhoneDraft}
+              customerEmail={customerEmailDraft}
+              customerSalesRepresentative={customerSalesRepresentativeDraft}
+              customerCountry={customerCountryDraft}
+              customerAddressLine1={customerAddressLine1Draft}
+              customerAddressLine2={customerAddressLine2Draft}
+              priceListPdfSource={priceListPdfSource}
+              priceListPdfCurrency={priceListPdfCurrency}
+              priceListPdfDate={priceListPdfDate}
+              priceListPdfTerms={priceListPdfTerms}
+              priceListPdfTermsLang={priceListPdfTermsLang}
+              priceListColumns={priceListColumns}
+              quoteNumberOverride={nextRevisionPreviewNumber}
+              layoutVariant={priceListPdfLayout}
+              recordedByOverride={session.name}
+            />
+          </div>
+        </Modal>
+      )}
+    </section>
+  );
+}
+
 function SettingsModal({
   products,
   session,
@@ -8136,6 +12236,39 @@ function SettingsModal({
   const [permissionCatalog, setPermissionCatalog] = useState<PermissionDefinition[]>([]);
   const [roleDefaults, setRoleDefaults] = useState<Record<string, string[]>>({});
   const [expandedEmployeeId, setExpandedEmployeeId] = useState("");
+  const [showEmployeeCreate, setShowEmployeeCreate] = useState(false);
+  const [newEmployeeName, setNewEmployeeName] = useState("");
+  const [newEmployeeUsername, setNewEmployeeUsername] = useState("");
+  const [newEmployeeUsernameTouched, setNewEmployeeUsernameTouched] = useState(false);
+  const [newEmployeeEmail, setNewEmployeeEmail] = useState("");
+  const [newEmployeePhone, setNewEmployeePhone] = useState("");
+  const [newEmployeeRole, setNewEmployeeRole] = useState("Satış");
+  const [newEmployeePassword, setNewEmployeePassword] = useState("");
+  const [newEmployeeRequireOnboarding, setNewEmployeeRequireOnboarding] = useState(true);
+  const [editingEmployeeId, setEditingEmployeeId] = useState("");
+  const [editEmployeeName, setEditEmployeeName] = useState("");
+  const [editEmployeeUsername, setEditEmployeeUsername] = useState("");
+  const [editEmployeeEmail, setEditEmployeeEmail] = useState("");
+  const [editEmployeePhone, setEditEmployeePhone] = useState("");
+  const [editEmployeePassword, setEditEmployeePassword] = useState("");
+  const [editEmployeeRequireOnboarding, setEditEmployeeRequireOnboarding] = useState(true);
+
+  const suggestUsernameSlug = (raw: string) =>
+    raw
+      .trim()
+      .replace(/^@+/, "")
+      .replace(/ğ/gi, "g")
+      .replace(/ü/gi, "u")
+      .replace(/ş/gi, "s")
+      .replace(/[ıİ]/g, "i")
+      .replace(/ö/gi, "o")
+      .replace(/ç/gi, "c")
+      .replace(/ə/gi, "e")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .split(/\s+/)[0]
+      ?.replace(/[^a-z0-9._-]/g, "") || "";
   const [broadcastTitle, setBroadcastTitle] = useState("");
   const [broadcastMessage, setBroadcastMessage] = useState("");
   const [broadcastSending, setBroadcastSending] = useState(false);
@@ -8172,7 +12305,6 @@ function SettingsModal({
     { id: "products" as const, allowed: hasSettingPermission("products.view") || hasSettingPermission("products.manage") },
   ] : [
     { id: "branding" as const, allowed: hasSettingPermission("company.view") || hasSettingPermission("company.manage") },
-    { id: "customers" as const, allowed: hasSettingPermission("counterparties.view") || hasSettingPermission("counterparties.manage") },
     { id: "aliases" as const, allowed: hasSettingPermission("company.manage") },
     { id: "users" as const, allowed: hasSettingPermission("employees.manage") },
     { id: "access" as const, allowed: workflowRole(session.role) === "owner" },
@@ -8215,6 +12347,28 @@ function SettingsModal({
   const [customerAddressLine2Draft, setCustomerAddressLine2Draft] = useState("");
   const customerImportInputRef = useRef<HTMLInputElement>(null);
   const [customerImportFileName, setCustomerImportFileName] = useState("");
+  const customerPriceExcelInputRef = useRef<HTMLInputElement>(null);
+  const [customerPriceTargetList, setCustomerPriceTargetList] = useState<"DEPO" | "ANTREPO_TRANSIT">("DEPO");
+  const [copyFromCustomerId, setCopyFromCustomerId] = useState("");
+  const [priceAdjustPercent, setPriceAdjustPercent] = useState("");
+  const [priceListPdfOpen, setPriceListPdfOpen] = useState(false);
+  const [priceListPdfLayout, setPriceListPdfLayout] = useState<PriceListLayoutVariant>("classic");
+  const [priceListPdfSource, setPriceListPdfSource] = useState<"DEPO" | "ANTREPO_TRANSIT">("DEPO");
+  const [priceListPdfCurrency, setPriceListPdfCurrency] = useState<"USD" | "EUR" | "TRY">("USD");
+  const [priceListPdfDate, setPriceListPdfDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [priceListPdfTermsLang, setPriceListPdfTermsLang] = useState<PriceListTermsLanguage>("tr");
+  const [priceListPdfTermsByLang, setPriceListPdfTermsByLang] = useState<Record<PriceListTermsLanguage, string>>(() => ({
+    tr: PRICE_LIST_TERMS_LANGUAGES[0].defaultText,
+    en: PRICE_LIST_TERMS_LANGUAGES[1].defaultText,
+    az: PRICE_LIST_TERMS_LANGUAGES[2].defaultText,
+    ru: PRICE_LIST_TERMS_LANGUAGES[3].defaultText,
+  }));
+  const priceListPdfTerms = priceListPdfTermsByLang[priceListPdfTermsLang] ?? PRICE_LIST_TERMS_LANGUAGES[0].defaultText;
+  const setPriceListPdfTerms = (nextText: string) => {
+    setPriceListPdfTermsByLang((current) => ({ ...current, [priceListPdfTermsLang]: nextText }));
+  };
+  const [priceListPdfBusy, setPriceListPdfBusy] = useState(false);
+  const priceListPdfStageRef = useRef<HTMLDivElement>(null);
 
   // Alias form state
   const [newTrigger, setNewTrigger] = useState("");
@@ -8455,7 +12609,7 @@ function SettingsModal({
     "orders.view": "Siparişleri gör",
     "orders.view_all": "Tüm kullanıcıların siparişlerini gör",
     "orders.create": "Sipariş oluştur",
-    "orders.approve": "Kendi siparişini onayla",
+    "orders.approve": "Kendi sipariş formunu onayla ve reddet",
     "orders.edit": "Sipariş düzenle",
     "orders.lock": "Sipariş kilitle / kilidi aç",
     "orders.prepare": "Ürün hazırla, metre ve rulo gir",
@@ -8475,7 +12629,7 @@ function SettingsModal({
     "order_forms.view": "Sipariş formlarını gör",
     "order_forms.view_all": "Tüm temsilcilerin formlarını gör",
     "order_forms.edit": "Sipariş formu düzenle",
-    "order_forms.approve": "Sipariş formunu onayla ve PDF'yi arşivle",
+    "order_forms.approve": "Tüm sipariş formlarını onayla ve reddet",
     "order_forms.reject_approved": "Onaylanmış sipariş formunu reddet",
     "order_forms.delete_revision": "Sipariş formu eski sürümlerini sil",
     "order_forms.export_manage": "Atandığı yurtdışı belgelerini yönet",
@@ -8489,13 +12643,14 @@ function SettingsModal({
     "accounting.view": "Muhasebeyi gör",
     "accounting.manage": "Muhasebeyi yönet",
     "reports.view": "Raporları gör",
+    "notifications.broadcast": "Duyuru ve bildirim gönder",
     "trash.manage": "Çöp kutusunu yönet",
   };
   const permissionGroupLabels: Record<string, string> = {
     dashboard: "Panel", products: "Ürün ve stok", orders: "Sipariş akışı",
     documents: "Belgeler", order_forms: "Sipariş formları", money: "Finans",
     counterparties: "Müşteriler", company: "Şirket", employees: "Kullanıcılar",
-    accounting: "Muhasebe", reports: "Raporlar", trash: "Çöp kutusu",
+    accounting: "Muhasebe", reports: "Raporlar", notifications: "Duyuru", trash: "Çöp kutusu",
   };
 
   const runTestMatch = async () => {
@@ -8889,6 +13044,151 @@ function SettingsModal({
     }
   };
 
+  const importCustomerPriceExcel = async (file?: File) => {
+    if (!file || !selectedCustomer) return;
+    setError("");
+    setSuccess("");
+    try {
+      const rows = await readXlsxFile(file);
+      const codeLookup = new Map<string, string>();
+      const nameLookup = new Map<string, string>();
+      for (const product of products) {
+        const canonical = (product.code || product.sku || String(product.id)).trim().toLocaleUpperCase("tr");
+        if (product.code) {
+          codeLookup.set(product.code.trim().toLocaleUpperCase("tr"), canonical);
+          codeLookup.set(product.code.replace(/\s+/g, "").toLocaleUpperCase("tr"), canonical);
+        }
+        if (product.sku) {
+          codeLookup.set(product.sku.trim().toLocaleUpperCase("tr"), canonical);
+          codeLookup.set(product.sku.replace(/\s+/g, "").toLocaleUpperCase("tr"), canonical);
+        }
+        if (product.name) {
+          nameLookup.set(product.name.trim().replace(/\s+/g, " ").toLocaleUpperCase("tr"), canonical);
+        }
+      }
+      const parseExcelPrice = (cell: unknown): number | null => {
+        if (typeof cell === "number") return Number.isFinite(cell) && cell > 0 && cell < 100000 ? Number(cell.toFixed(4)) : null;
+        if (typeof cell !== "string") return null;
+        const cleaned = cell.replace(/[$€₺USDTRYEUR\s]/gi, "").replace(/\.(?=\d{3}(?:\D|$))/g, "").replace(",", ".");
+        if (!/^\d+(\.\d+)?$/.test(cleaned)) return null;
+        const parsed = Number(cleaned);
+        return Number.isFinite(parsed) && parsed > 0 && parsed < 100000 ? Number(parsed.toFixed(4)) : null;
+      };
+      const matchProductCode = (cell: unknown): string => {
+        if (typeof cell !== "string" && typeof cell !== "number") return "";
+        const raw = String(cell).trim().toLocaleUpperCase("tr");
+        if (!raw) return "";
+        const compact = raw.replace(/\s+/g, "");
+        return codeLookup.get(raw) || codeLookup.get(compact) || nameLookup.get(raw.replace(/\s+/g, " ")) || "";
+      };
+      const imported: Record<string, string> = {};
+      for (const row of rows) {
+        if (!Array.isArray(row)) continue;
+        // Scan left-to-right so merged name/header cells never break column alignment.
+        for (let col = 0; col < row.length; col += 1) {
+          const code = matchProductCode(row[col]);
+          if (!code) continue;
+          for (let lookahead = col + 1; lookahead < row.length; lookahead += 1) {
+            if (matchProductCode(row[lookahead])) break;
+            const price = parseExcelPrice(row[lookahead]);
+            if (price !== null) {
+              imported[code] = String(price);
+              col = lookahead;
+              break;
+            }
+          }
+        }
+      }
+      const count = Object.keys(imported).length;
+      if (!count) {
+        setError("Excel dosyasında katalog ürün kodlarıyla eşleşen fiyat bulunamadı.");
+        return;
+      }
+      const targetSetter = selectedCustomer.customerType === "foreign" && customerPriceTargetList === "ANTREPO_TRANSIT"
+        ? setCustomerAntrepoPriceDraft
+        : setCustomerPriceDraft;
+      targetSetter((current) => ({ ...current, ...imported }));
+      setSuccess(`Excel'den ${count} ürün fiyatı (${selectedCustomer.customerType === "foreign" && customerPriceTargetList === "ANTREPO_TRANSIT" ? "Antrepo / Transit" : "Depo"}) taslağa aktarıldı. Kalıcı olması için "Bilgileri ve fiyatları kaydet" butonuna basın.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Excel fiyat dosyası okunamadı.");
+    }
+  };
+
+  const copyPricesFromCustomer = () => {
+    if (!selectedCustomer || !copyFromCustomerId) return;
+    const source = customers.find((item) => item.id === copyFromCustomerId);
+    if (!source) return;
+    const sourceDepo = source.priceLists?.DEPO ?? source.prices ?? {};
+    const sourceAntrepo = source.priceLists?.ANTREPO_TRANSIT ?? {};
+    setCustomerPriceDraft(Object.fromEntries(Object.entries(sourceDepo).map(([k, v]) => [k, String(v)])));
+    if (selectedCustomer.customerType === "foreign" && Object.keys(sourceAntrepo).length) {
+      setCustomerAntrepoPriceDraft(Object.fromEntries(Object.entries(sourceAntrepo).map(([k, v]) => [k, String(v)])));
+    }
+    setSuccess(`${source.name} fiyatları taslağa kopyalandı. Kaydetmek için "Bilgileri ve fiyatları kaydet" butonuna basın.`);
+  };
+
+  const applyPercentToDraftPrices = () => {
+    const pct = Number(priceAdjustPercent.replace(",", "."));
+    if (!Number.isFinite(pct) || pct === 0) return;
+    const factor = 1 + pct / 100;
+    const targetSetter = selectedCustomer?.customerType === "foreign" && customerPriceTargetList === "ANTREPO_TRANSIT"
+      ? setCustomerAntrepoPriceDraft
+      : setCustomerPriceDraft;
+    targetSetter((current) => Object.fromEntries(
+      Object.entries(current).map(([code, raw]) => {
+        const num = Number(raw);
+        if (!raw || !Number.isFinite(num) || num <= 0) return [code, raw];
+        return [code, (num * factor).toFixed(2)];
+      }),
+    ));
+    setSuccess(`Taslak fiyatlara %${pct > 0 ? `+${pct}` : pct} uygulandı.`);
+  };
+
+  const priceListColumns = useMemo(() => {
+    const activeDraft = selectedCustomer?.customerType === "foreign" && priceListPdfSource === "ANTREPO_TRANSIT"
+      ? customerAntrepoPriceDraft
+      : customerPriceDraft;
+    const cols: Array<Map<string, { title: string; order: number; rows: Array<{ seq: number; code: string; name: string; price: number }> }>> = [
+      new Map(), new Map(), new Map(),
+    ];
+    const priced = products
+      .map((product) => {
+        const code = (product.code || product.sku || String(product.id)).toLocaleUpperCase("tr");
+        const price = Number(String(activeDraft[code] ?? "").replace(",", "."));
+        if (!Number.isFinite(price) || price <= 0) return null;
+        return { code, name: product.name, price, cat: categorizeCustomerProduct(code, product.name) };
+      })
+      .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
+    let seq = 1;
+    const ordered = [...priced].sort((a, b) => a.cat.order - b.cat.order || a.code.localeCompare(b.code, "tr"));
+    for (const item of ordered) {
+      const colMap = cols[item.cat.col];
+      if (!colMap.has(item.cat.title)) {
+        colMap.set(item.cat.title, { title: item.cat.title, order: item.cat.order, rows: [] });
+      }
+      colMap.get(item.cat.title)!.rows.push({ seq: seq++, code: item.code, name: item.name, price: item.price });
+    }
+    return cols.map((map) => [...map.values()].sort((a, b) => a.order - b.order));
+  }, [products, selectedCustomer, priceListPdfSource, customerPriceDraft, customerAntrepoPriceDraft]);
+
+  const downloadPriceListPdf = async () => {
+    const stage = priceListPdfStageRef.current;
+    if (!stage || priceListPdfBusy || !selectedCustomer) return;
+    setPriceListPdfBusy(true);
+    setError("");
+    try {
+      await renderAndDownloadPriceListPdf(
+        stage,
+        customerNameDraft || selectedCustomer.name || "Musteri",
+        priceListPdfDate,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Fiyat listesi PDF oluşturulamadı.");
+    } finally {
+      setPriceListPdfBusy(false);
+    }
+  };
+
   const filteredAliases = useMemo(() => {
     if (!search.trim()) return aliases;
     const q = search.toLowerCase();
@@ -8908,12 +13208,11 @@ function SettingsModal({
       className="settings-modal"
     >
       {!productsOnly && <div className="settings-nav">
-        {settingsTabs.some((item) => item.id === "branding") && <button className={`settings-tab ${tab === "branding" ? "active" : ""}`} onClick={() => setTab("branding")}>Marka ve belge</button>}
-        {settingsTabs.some((item) => item.id === "products") && <button className={`settings-tab ${tab === "products" ? "active" : ""}`} onClick={() => setTab("products")}>📦 {ui.productsTab} ({products.length})</button>}
-        {settingsTabs.some((item) => item.id === "customers") && <button className={`settings-tab ${tab === "customers" ? "active" : ""}`} onClick={() => setTab("customers")}>👥 {ui.customersTab} ({customers.length})</button>}
-        {settingsTabs.some((item) => item.id === "aliases") && <button className={`settings-tab ${tab === "aliases" ? "active" : ""}`} onClick={() => setTab("aliases")}>⚡ {ui.aliasesTab} ({aliases.length})</button>}
-        {settingsTabs.some((item) => item.id === "users") && <button className={`settings-tab ${tab === "users" ? "active" : ""}`} onClick={() => setTab("users")}>Kullanıcılar ({employees.length})</button>}
-        {settingsTabs.some((item) => item.id === "access") && <button className={`settings-tab ${tab === "access" ? "active" : ""}`} onClick={() => setTab("access")}>Erişim geçmişi</button>}
+        {settingsTabs.some((item) => item.id === "branding") && <button className={`settings-tab ${tab === "branding" ? "active" : ""}`} onClick={() => setTab("branding")}><Building2 size={14} aria-hidden="true" /> Marka ve belge</button>}
+        {settingsTabs.some((item) => item.id === "products") && <button className={`settings-tab ${tab === "products" ? "active" : ""}`} onClick={() => setTab("products")}><Layers3 size={14} aria-hidden="true" /> {ui.productsTab} ({products.length})</button>}
+        {settingsTabs.some((item) => item.id === "aliases") && <button className={`settings-tab ${tab === "aliases" ? "active" : ""}`} onClick={() => setTab("aliases")}><ScanText size={14} aria-hidden="true" /> {ui.aliasesTab} ({aliases.length})</button>}
+        {settingsTabs.some((item) => item.id === "users") && <button className={`settings-tab ${tab === "users" ? "active" : ""}`} onClick={() => setTab("users")}><Settings2 size={14} aria-hidden="true" /> Kullanıcılar ({employees.length})</button>}
+        {settingsTabs.some((item) => item.id === "access") && <button className={`settings-tab ${tab === "access" ? "active" : ""}`} onClick={() => setTab("access")}><Eye size={14} aria-hidden="true" /> Erişim geçmişi</button>}
       </div>}
 
       {error && (
@@ -9439,18 +13738,6 @@ function SettingsModal({
               {notificationControlBusy ? "Kaydediliyor…" : notificationsPaused ? "Bildirimleri yeniden aç" : "Tüm bildirimleri duraklat"}
             </button>
           </section>
-          <section className="broadcast-notification-panel">
-            <div>
-              <b>Toplu bildirim</b>
-              <span>Tüm aktif kullanıcılara uygulama içi ve cihaz bildirimi gönderin.</span>
-            </div>
-            <input value={broadcastTitle} maxLength={100} onChange={(event) => setBroadcastTitle(event.target.value)} placeholder="Duyuru başlığı" />
-            <textarea value={broadcastMessage} maxLength={500} onChange={(event) => setBroadcastMessage(event.target.value)} placeholder="Duyuru mesajı" rows={2} />
-            <div className="broadcast-notification-actions">
-              <button type="button" className="secondary-button" disabled={broadcastSending} onClick={() => void sendBroadcastNotification(true)}>Herkese test gönder</button>
-              <button type="button" className="primary-button" disabled={broadcastSending || !broadcastTitle.trim() || !broadcastMessage.trim()} onClick={() => void sendBroadcastNotification(false)}>Duyuruyu gönder</button>
-            </div>
-          </section>
           <section className="notification-history-panel">
             <header>
               <div><b>Bildirim geçmişi</b><span>Aynı anda aynı içerikle gönderilen bildirimler tek kayıt altında birleştirilir.</span></div>
@@ -9473,19 +13760,187 @@ function SettingsModal({
               )) : <div className="notification-history-empty">{notificationHistoryLoading ? "Bildirim geçmişi yükleniyor…" : "Henüz bildirim geçmişi yok."}</div>}
             </div>
           </section>
-          <div className="order-users-hint">
-            Rol temel yetkileri belirler. Her kullanıcının erişimini “İzinleri yönet” bölümünden ayrıca düzenleyebilirsiniz.
+          <div className="order-users-top-bar">
+            <div className="order-users-hint">
+              Yeni kullanıcı oluşturup ilk şifresini verebilirsiniz. E-postayı boş bırakırsanız kullanıcı ilk girişinde açılan kayıt penceresinde kendi e-postasını ve yeni şifresini belirler.
+            </div>
+            <button
+              type="button"
+              className="primary"
+              onClick={() => {
+                setShowEmployeeCreate((prev) => !prev);
+                setError("");
+                setSuccess("");
+              }}
+            >
+              <Plus size={15} aria-hidden="true" />
+              <span>{showEmployeeCreate ? "Formu kapat" : "Yeni kullanıcı oluştur"}</span>
+            </button>
           </div>
+
+          {showEmployeeCreate && (
+            <form
+              className="order-user-create-card"
+              onSubmit={async (event) => {
+                event.preventDefault();
+                if ((!newEmployeeUsername.trim() && !newEmployeeName.trim()) || busy) return;
+                setBusy(true);
+                setError("");
+                setSuccess("");
+                try {
+                  const res = await request<{ data: Employee; temporaryPassword?: string }>("/api/employees", {
+                    method: "POST",
+                    body: JSON.stringify({
+                      name: newEmployeeName.trim() || newEmployeeUsername.trim(),
+                      username: newEmployeeUsername.trim(),
+                      email: newEmployeeEmail.trim(),
+                      phone: newEmployeePhone.trim(),
+                      role: newEmployeeRole,
+                      temporaryPassword: newEmployeePassword.trim(),
+                      requireOnboarding: newEmployeeRequireOnboarding,
+                    }),
+                  });
+                  await loadEmployees();
+                  const assignedPass = res.temporaryPassword || newEmployeePassword.trim();
+                  setSuccess(
+                    `Kullanıcı "${res.data.name}" (@${res.data.username}) oluşturuldu.${assignedPass ? ` İlk giriş şifresi: ${assignedPass}` : ""}`,
+                  );
+                  setNewEmployeeName("");
+                  setNewEmployeeUsername("");
+                  setNewEmployeeUsernameTouched(false);
+                  setNewEmployeeEmail("");
+                  setNewEmployeePhone("");
+                  setNewEmployeePassword("");
+                  setNewEmployeeRequireOnboarding(true);
+                  setShowEmployeeCreate(false);
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : "Kullanıcı oluşturulamadı.");
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              <header>
+                <div>
+                  <b>Yeni Kullanıcı Oluştur</b>
+                  <span>Kullanıcı adı (@username) ve ilk şifre belirleyin; kullanıcı ilk girişte kendi e-postasını ve şifresini tamamlar.</span>
+                </div>
+                <button type="button" className="icon-button" onClick={() => setShowEmployeeCreate(false)} aria-label="Kapat">
+                  <X size={15} />
+                </button>
+              </header>
+              <div className="order-user-create-grid">
+                <label>
+                  <span>Kullanıcı Adı (@username) *</span>
+                  <input
+                    required
+                    placeholder="Örn. ulku veya ahmet"
+                    value={newEmployeeUsername}
+                    onChange={(e) => {
+                      setNewEmployeeUsernameTouched(true);
+                      setNewEmployeeUsername(e.target.value.replace(/^@+/, "").toLowerCase().replace(/\s+/g, "."));
+                    }}
+                  />
+                </label>
+                <label>
+                  <span>Ad Soyad (İlk girişte kendisi de düzeltebilir)</span>
+                  <input
+                    placeholder="Örn. Ülkü Altun"
+                    value={newEmployeeName}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setNewEmployeeName(val);
+                      if (!newEmployeeUsernameTouched) {
+                        setNewEmployeeUsername(suggestUsernameSlug(val));
+                      }
+                    }}
+                  />
+                </label>
+                <label>
+                  <span>Rol *</span>
+                  <select value={newEmployeeRole} onChange={(e) => setNewEmployeeRole(e.target.value)}>
+                    <option value="Əməkdaş">Çalışan</option>
+                    <option value="Rəhbər">Yönetici</option>
+                    <option value="Satış rəhbəri">Satış yöneticisi</option>
+                    <option value="Satış">Satış temsilcisi</option>
+                    <option value="Anbar əməliyyatları">Depo görevlisi</option>
+                    <option value="Təhvilat">Teslimat görevlisi</option>
+                    <option value="Maliyyə">Finans</option>
+                    <option value="Sahib">Şirket sahibi</option>
+                  </select>
+                </label>
+                <label>
+                  <span>İlk / Geçici Şifre (en az 6 karakter)</span>
+                  <input
+                    type="text"
+                    placeholder="Boş bırakılırsa otomatik üretilir"
+                    value={newEmployeePassword}
+                    onChange={(e) => setNewEmployeePassword(e.target.value)}
+                  />
+                </label>
+                <label>
+                  <span>E-posta (Opsiyonel — ilk girişte kendisi ekleyebilir)</span>
+                  <input
+                    type="email"
+                    placeholder="ornek@firma.com (boş bırakılabilir)"
+                    value={newEmployeeEmail}
+                    onChange={(e) => setNewEmployeeEmail(e.target.value)}
+                  />
+                </label>
+                <label>
+                  <span>Telefon (Opsiyonel)</span>
+                  <input
+                    type="tel"
+                    placeholder="+90 5xx xxx xx xx"
+                    value={newEmployeePhone}
+                    onChange={(e) => setNewEmployeePhone(e.target.value)}
+                  />
+                </label>
+                <label className="order-user-checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={newEmployeeRequireOnboarding}
+                    onChange={(e) => setNewEmployeeRequireOnboarding(e.target.checked)}
+                  />
+                  <span>İlk girişte kayıt tamamlama (ad-soyad, e-posta ve yeni şifre) penceresi açılsın</span>
+                </label>
+              </div>
+              <footer>
+                <button type="button" className="secondary" onClick={() => setShowEmployeeCreate(false)}>
+                  Vazgeç
+                </button>
+                <button type="submit" className="primary" disabled={busy || (!newEmployeeUsername.trim() && !newEmployeeName.trim())}>
+                  {busy ? "Oluşturuluyor…" : "Kullanıcıyı oluştur"}
+                </button>
+              </footer>
+            </form>
+          )}
+
           {employees.map((employee) => (
             <article key={employee.id}>
               <div className="order-user-identity">
-                <b>{employee.name}</b>
-                <span>{employee.email}</span>
-                <small className={employee.pushDeviceCount ? "push-device-status active" : "push-device-status missing"}>
-                  {employee.pushDeviceCount
-                    ? `${employee.pushDeviceCount} bildirim cihazı kayıtlı`
-                    : "Bildirim cihazı kayıtlı değil"}
-                </small>
+                <div className="order-user-name-line">
+                  <b>{employee.name}</b>
+                  {employee.username && <span className="order-user-handle">@{employee.username}</span>}
+                </div>
+                <span>{employee.email || "E-posta henüz eklenmedi (ilk girişte istenecek)"}</span>
+                <div className="order-user-badges">
+                  <small className={employee.emailVerified ? "push-device-status active" : "push-device-status missing"}>
+                    {employee.email
+                      ? employee.emailVerified
+                        ? "E-posta doğrulandı ✓"
+                        : "E-posta doğrulanmadı"
+                      : "E-posta bekleniyor"}
+                  </small>
+                  {(employee.onboardingRequired || employee.passwordChangeRequired) && (
+                    <small className="push-device-status pending">İlk giriş / şifre yenileme bekliyor</small>
+                  )}
+                  <small className={employee.pushDeviceCount ? "push-device-status active" : "push-device-status missing"}>
+                    {employee.pushDeviceCount
+                      ? `${employee.pushDeviceCount} bildirim cihazı`
+                      : "Bildirim cihazı yok"}
+                  </small>
+                </div>
               </div>
               <select
                 value={employee.role}
@@ -9518,14 +13973,146 @@ function SettingsModal({
                 />{" "}
                 Aktiv
               </label>
-              <button
-                type="button"
-                className="permission-toggle"
-                onClick={() => setExpandedEmployeeId((current) => current === employee.id ? "" : employee.id)}
-                aria-expanded={expandedEmployeeId === employee.id}
-              >
-                {expandedEmployeeId === employee.id ? "İzinleri kapat" : "İzinleri yönet"}
-              </button>
+              <div className="order-user-card-actions">
+                <button
+                  type="button"
+                  className="permission-toggle"
+                  onClick={() => {
+                    if (editingEmployeeId === employee.id) {
+                      setEditingEmployeeId("");
+                    } else {
+                      setEditingEmployeeId(employee.id);
+                      setEditEmployeeName(employee.name);
+                      setEditEmployeeUsername(employee.username || suggestUsernameSlug(employee.name));
+                      setEditEmployeeEmail(employee.email || "");
+                      setEditEmployeePhone(employee.phone || "");
+                      setEditEmployeePassword("");
+                      setEditEmployeeRequireOnboarding(true);
+                    }
+                  }}
+                >
+                  {editingEmployeeId === employee.id ? "Düzenlemeyi kapat" : "Bilgi & Şifre"}
+                </button>
+                <button
+                  type="button"
+                  className="permission-toggle"
+                  onClick={() => setExpandedEmployeeId((current) => current === employee.id ? "" : employee.id)}
+                  aria-expanded={expandedEmployeeId === employee.id}
+                >
+                  {expandedEmployeeId === employee.id ? "İzinleri kapat" : "İzinleri yönet"}
+                </button>
+              </div>
+              {editingEmployeeId === employee.id && (
+                <div className="order-user-edit-panel">
+                  <div className="order-user-create-grid">
+                    <label>
+                      <span>Kullanıcı Adı (@username)</span>
+                      <input
+                        value={editEmployeeUsername}
+                        onChange={(e) => setEditEmployeeUsername(e.target.value.replace(/^@+/, "").toLowerCase().replace(/\s+/g, "."))}
+                      />
+                    </label>
+                    <label>
+                      <span>Ad Soyad</span>
+                      <input value={editEmployeeName} onChange={(e) => setEditEmployeeName(e.target.value)} />
+                    </label>
+                    <label>
+                      <span>E-posta</span>
+                      <input type="email" placeholder="Boş bırakılırsa ilk girişte sorulur" value={editEmployeeEmail} onChange={(e) => setEditEmployeeEmail(e.target.value)} />
+                    </label>
+                    <label>
+                      <span>Telefon</span>
+                      <input type="tel" value={editEmployeePhone} onChange={(e) => setEditEmployeePhone(e.target.value)} />
+                    </label>
+                    <label>
+                      <span>Yeni Şifre Ver (Değiştirmek için yazın)</span>
+                      <input
+                        type="text"
+                        placeholder="Değiştirmemek için boş bırakın"
+                        value={editEmployeePassword}
+                        onChange={(e) => setEditEmployeePassword(e.target.value)}
+                      />
+                    </label>
+                    <label className="order-user-checkbox-row">
+                      <input
+                        type="checkbox"
+                        checked={editEmployeeRequireOnboarding}
+                        onChange={(e) => setEditEmployeeRequireOnboarding(e.target.checked)}
+                      />
+                      <span>Sonraki girişinde kayıt / şifre yenileme penceresi açılsın</span>
+                    </label>
+                  </div>
+                  <div className="order-user-edit-actions">
+                    {employee.id !== session.id && (
+                      <button
+                        type="button"
+                        className="danger-quiet"
+                        disabled={busy}
+                        onClick={async () => {
+                          if (!window.confirm(`${employee.name} kullanıcısını silmek istediğinize emin misiniz?`)) return;
+                          setBusy(true);
+                          setError("");
+                          try {
+                            await request(`/api/employees/${encodeURIComponent(employee.id)}`, { method: "DELETE" });
+                            setEditingEmployeeId("");
+                            await loadEmployees();
+                            setSuccess("Kullanıcı silindi.");
+                          } catch (err) {
+                            setError(err instanceof Error ? err.message : "Kullanıcı silinemedi.");
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                      >
+                        Kullanıcıyı sil
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={busy || !editEmployeeName.trim() || !editEmployeeUsername.trim()}
+                      onClick={async () => {
+                        setBusy(true);
+                        setError("");
+                        setSuccess("");
+                        try {
+                          const res = await request<{ data: Employee; temporaryPassword?: string }>(
+                            `/api/employees/${encodeURIComponent(employee.id)}`,
+                            {
+                              method: "PATCH",
+                              body: JSON.stringify({
+                                name: editEmployeeName.trim(),
+                                username: editEmployeeUsername.trim(),
+                                email: editEmployeeEmail.trim(),
+                                phone: editEmployeePhone.trim(),
+                                ...(editEmployeePassword.trim()
+                                  ? {
+                                      temporaryPassword: editEmployeePassword.trim(),
+                                      requirePasswordChange: editEmployeeRequireOnboarding,
+                                    }
+                                  : {
+                                      onboardingRequired: editEmployeeRequireOnboarding,
+                                    }),
+                              }),
+                            },
+                          );
+                          await loadEmployees();
+                          setEditingEmployeeId("");
+                          setSuccess(
+                            `${res.data.name} bilgileri güncellendi.${res.temporaryPassword ? ` Yeni şifre: ${res.temporaryPassword}` : ""}`,
+                          );
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : "Kullanıcı güncellenemedi.");
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                    >
+                      {busy ? "Kaydediliyor…" : "Bilgileri ve şifreyi kaydet"}
+                    </button>
+                  </div>
+                </div>
+              )}
               {expandedEmployeeId === employee.id && <div className="order-user-permissions">
                 {[...new Set(permissionCatalog.map((permission) => permission.group))].map((group) => (
                   <section className="order-permission-group" key={group}>
@@ -9535,7 +14122,7 @@ function SettingsModal({
                         type="button"
                         disabled={employee.role.toLocaleLowerCase("az") === "sahib"}
                         onClick={() => {
-                          const keys = permissionCatalog.filter((permission) => permission.group === group).map((permission) => permission.key);
+                          const keys = permissionCatalog.filter((permission) => (permission.key === "orders.approve" ? "order_forms" : permission.group) === group).map((permission) => permission.key);
                           const current = employee.permissions ?? [];
                           const allChecked = keys.every((key) => current.includes(key));
                           const permissions = allChecked
@@ -9548,7 +14135,7 @@ function SettingsModal({
                       </button>
                     </header>
                     <div>
-                      {permissionCatalog.filter((permission) => permission.group === group).map((permission) => {
+                      {permissionCatalog.filter((permission) => (permission.key === "orders.approve" ? "order_forms" : permission.group) === group).map((permission) => {
                         const checked = employee.role.toLocaleLowerCase("az") === "sahib" || Boolean(employee.permissions?.includes(permission.key));
                         return (
                           <label key={permission.key}>
@@ -9588,8 +14175,8 @@ function SettingsModal({
         </div>
       )}
 
-      {/* TAB 2: CUSTOMERS */}
-      {tab === "customers" && settingsTabs.some((item) => item.id === "customers") && (
+      {/* TAB 2: CUSTOMERS MOVED TO TOP-LEVEL PAGE */}
+      {false && tab === "customers" && (
         <div className="customer-manager">
           <div className="customer-manager-toolbar">
             <input
@@ -9707,6 +14294,55 @@ function SettingsModal({
                     <label><span>Adres 1</span><input value={customerAddressLine1Draft} onChange={(event) => setCustomerAddressLine1Draft(event.target.value)} /></label>
                     <label><span>Adres 2</span><input value={customerAddressLine2Draft} onChange={(event) => setCustomerAddressLine2Draft(event.target.value)} /></label>
                   </div>
+                  <div className="customer-price-bulk-bar">
+                    <div className="customer-price-bulk-group">
+                      {selectedCustomer.customerType === "foreign" && (
+                        <select value={customerPriceTargetList} onChange={(e) => setCustomerPriceTargetList(e.target.value as "DEPO" | "ANTREPO_TRANSIT")}>
+                          <option value="DEPO">Hedef: Depo fiyatı</option>
+                          <option value="ANTREPO_TRANSIT">Hedef: Antrepo / Transit</option>
+                        </select>
+                      )}
+                      <input
+                        ref={customerPriceExcelInputRef}
+                        type="file"
+                        accept=".xlsx,.xls"
+                        style={{ display: "none" }}
+                        onChange={(event) => {
+                          void importCustomerPriceExcel(event.target.files?.[0]);
+                          event.currentTarget.value = "";
+                        }}
+                      />
+                      <button type="button" className="secondary" disabled={busy} onClick={() => customerPriceExcelInputRef.current?.click()}>
+                        Excel'den fiyat yükle
+                      </button>
+                    </div>
+                    <div className="customer-price-bulk-group">
+                      <select value={copyFromCustomerId} onChange={(e) => setCopyFromCustomerId(e.target.value)}>
+                        <option value="">Başka müşteriden kopyala…</option>
+                        {customers
+                          .filter((item) => item.id !== selectedCustomer.id && Object.keys(item.priceLists?.DEPO ?? item.prices ?? {}).length > 0)
+                          .map((item) => (
+                            <option key={item.id} value={item.id}>{item.name}</option>
+                          ))}
+                      </select>
+                      <button type="button" className="secondary" disabled={busy || !copyFromCustomerId} onClick={copyPricesFromCustomer}>
+                        Kopyala
+                      </button>
+                    </div>
+                    <div className="customer-price-bulk-group">
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={priceAdjustPercent}
+                        onChange={(e) => setPriceAdjustPercent(e.target.value)}
+                        placeholder="% (örn. 5 veya -10)"
+                        style={{ width: 130 }}
+                      />
+                      <button type="button" className="secondary" disabled={busy || !priceAdjustPercent.trim()} onClick={applyPercentToDraftPrices}>
+                        % Uygula
+                      </button>
+                    </div>
+                  </div>
                   <div className={selectedCustomer.customerType === "foreign" ? "customer-price-dual" : ""}>
                     {([{
                       title: selectedCustomer.customerType === "foreign" ? "Depo fiyatı" : "Müşteri fiyatı",
@@ -9736,11 +14372,131 @@ function SettingsModal({
                       </section>
                     ))}
                   </div>
-                  <footer><button type="button" className="primary" disabled={busy} onClick={() => void saveCustomerPrices()}>Bilgileri ve fiyatları kaydet</button></footer>
+                  <footer>
+                    <button type="button" className="secondary" disabled={busy} onClick={() => setPriceListPdfOpen(true)}>
+                      <FileText aria-hidden="true" /> AriX Fiyat Listesi PDF
+                    </button>
+                    <button type="button" className="primary" disabled={busy} onClick={() => void saveCustomerPrices()}>Bilgileri ve fiyatları kaydet</button>
+                  </footer>
                 </>
               ) : <div className="customer-empty">Müşteri seçin veya Excel'den aktarın.</div>}
             </section>
           </div>
+          {priceListPdfOpen && selectedCustomer && (
+            <Modal
+              title="AriX Fiyat Teklifi PDF"
+              subtitle={`${customerNameDraft || selectedCustomer.name} · 3 sütunlu A4 fiyat teklifi`}
+              onClose={() => !priceListPdfBusy && setPriceListPdfOpen(false)}
+              className="price-list-pdf-modal"
+            >
+              <div className="price-list-pdf-controls">
+                <div className="price-list-layout-field">
+                  <span>Belge görünümü</span>
+                  <div className="price-list-layout-switch" role="group" aria-label="Belge görünümü">
+                    <button
+                      type="button"
+                      className={`price-list-layout-btn ${priceListPdfLayout === "classic" ? "active" : ""}`}
+                      onClick={() => setPriceListPdfLayout("classic")}
+                    >
+                      1. Klasik Kartela
+                    </button>
+                    <button
+                      type="button"
+                      className={`price-list-layout-btn ${priceListPdfLayout === "corporate" ? "active" : ""}`}
+                      onClick={() => setPriceListPdfLayout("corporate")}
+                    >
+                      2. AriX Kurumsal (Kaşeli & Zaman Damgalı)
+                    </button>
+                  </div>
+                </div>
+                {selectedCustomer.customerType === "foreign" && (
+                  <label>
+                    <span>Fiyat listesi</span>
+                    <select value={priceListPdfSource} onChange={(e) => setPriceListPdfSource(e.target.value as "DEPO" | "ANTREPO_TRANSIT")}>
+                      <option value="DEPO">Depo fiyatı</option>
+                      <option value="ANTREPO_TRANSIT">Antrepo / Transit</option>
+                    </select>
+                  </label>
+                )}
+                <label>
+                  <span>Para birimi</span>
+                  <select value={priceListPdfCurrency} onChange={(e) => setPriceListPdfCurrency(e.target.value as "USD" | "EUR" | "TRY")}>
+                    <option value="USD">USD ($/m²)</option>
+                    <option value="EUR">EUR (€/m²)</option>
+                    <option value="TRY">TRY (₺/m²)</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Teklif tarihi</span>
+                  <input type="date" value={priceListPdfDate} onChange={(e) => setPriceListPdfDate(e.target.value)} />
+                </label>
+                <button type="button" className="primary" disabled={priceListPdfBusy} onClick={() => void downloadPriceListPdf()}>
+                  <Download aria-hidden="true" /> {priceListPdfBusy ? "PDF hazırlanıyor…" : "PDF İndir"}
+                </button>
+              </div>
+              <div className="field price-list-terms-field" style={{ marginBottom: 10 }}>
+                <div className="price-list-terms-toolbar">
+                  <span>Genel koşullar (PDF alt metni)</span>
+                  <div className="price-list-terms-lang-pills" role="group" aria-label="Genel koşullar dili">
+                    {PRICE_LIST_TERMS_LANGUAGES.map((item) => {
+                      const isActive = priceListPdfTermsLang === item.code;
+                      const isCustomized = (priceListPdfTermsByLang[item.code] ?? "").trim() !== item.defaultText.trim();
+                      return (
+                        <button
+                          key={item.code}
+                          type="button"
+                          className={`price-list-terms-lang-btn ${isActive ? "active" : ""}`}
+                          onClick={() => setPriceListPdfTermsLang(item.code)}
+                          title={`${item.label}${isCustomized ? " (Özel düzenlenmiş metin)" : ""}`}
+                        >
+                          <span>{item.label}</span>
+                          {isCustomized && <i className="price-list-terms-custom-dot" aria-hidden="true" />}
+                        </button>
+                      );
+                    })}
+                    {(() => {
+                      const activeLangMeta = PRICE_LIST_TERMS_LANGUAGES.find((item) => item.code === priceListPdfTermsLang) ?? PRICE_LIST_TERMS_LANGUAGES[0];
+                      const isActiveCustomized = priceListPdfTerms.trim() !== activeLangMeta.defaultText.trim();
+                      if (!isActiveCustomized) return null;
+                      return (
+                        <button
+                          type="button"
+                          className="price-list-terms-reset-btn"
+                          onClick={() => setPriceListPdfTerms(activeLangMeta.defaultText)}
+                        >
+                          Varsayılan metne dön
+                        </button>
+                      );
+                    })()}
+                  </div>
+                </div>
+                <textarea rows={3} value={priceListPdfTerms} onChange={(e) => setPriceListPdfTerms(e.target.value)} />
+              </div>
+              <div className="price-list-pdf-preview-scroll">
+                <PriceListPdfDocumentPages
+                  stageRef={priceListPdfStageRef}
+                  printSettings={printSettings}
+                  selectedCustomer={selectedCustomer}
+                  customerName={customerNameDraft}
+                  customerContact={customerContactDraft}
+                  customerPhone={customerPhoneDraft}
+                  customerEmail={customerEmailDraft}
+                  customerSalesRepresentative={customerSalesRepresentativeDraft}
+                  customerCountry={customerCountryDraft}
+                  customerAddressLine1={customerAddressLine1Draft}
+                  customerAddressLine2={customerAddressLine2Draft}
+                  priceListPdfSource={priceListPdfSource}
+                  priceListPdfCurrency={priceListPdfCurrency}
+                  priceListPdfDate={priceListPdfDate}
+                  priceListPdfTerms={priceListPdfTerms}
+                  priceListPdfTermsLang={priceListPdfTermsLang}
+                  priceListColumns={priceListColumns}
+                  layoutVariant={priceListPdfLayout}
+                  recordedByOverride={session.name}
+                />
+              </div>
+            </Modal>
+          )}
         </div>
       )}
 
@@ -10173,10 +14929,16 @@ function OrderDetail({
     : prepareItems(order));
   const [customerName, setCustomerName] = useState(order.customerName);
   const [note, setNote] = useState(order.note ?? "");
+  const [deliveryMethod, setDeliveryMethod] = useState<OrderDeliveryMethod>(
+    order.deliveryMethod ?? { carrier: "own_vehicle", target: "customer", detail: "" },
+  );
+  const [deliveryMethodModalOpen, setDeliveryMethodModalOpen] = useState(false);
   const [editReason, setEditReason] = useState("");
   const [removedItems, setRemovedItems] = useState<Array<{ productId?: number; productCode?: string; productName: string; reason: string }>>([]);
   const [rollbackTarget, setRollbackTarget] = useState<Status | null>(null);
   const [rollbackReason, setRollbackReason] = useState("");
+  const [splitReadyOpen, setSplitReadyOpen] = useState(false);
+  const [splitSelection, setSplitSelection] = useState<Array<{ selected: boolean; quantity: number; rollCount: number }>>([]);
   const [deferDeliveryOpen, setDeferDeliveryOpen] = useState(false);
   const [deferDeliveryOptions, setDeferDeliveryOptions] = useState<DeferredDeliveryInvoiceOption[]>([]);
   const [deferDeliveryDocumentId, setDeferDeliveryDocumentId] = useState("");
@@ -10236,8 +14998,10 @@ function OrderDetail({
   const [approvalTargetOrder, setApprovalTargetOrder] = useState<Order | null>(null);
   const [approvalMode, setApprovalMode] = useState<"documents" | "packing">("documents");
   const preserveRestoredWork = useRef(Boolean(savedWork.items?.length || savedWork.deliveryNote || savedWork.despatchNumber || savedWork.withoutDespatch));
-  // Presence/refresh updates must never overwrite a number the user is currently pasting.
+  // Presence/refresh updates must never overwrite a number or note the user is currently typing/pasting.
   const despatchDraftDirty = useRef(false);
+  const deliveryNoteDirty = useRef(false);
+  const lastSyncedOrderKeyRef = useRef(`${order.id}:${order.updatedAt || ""}:${order.status}`);
   const applyOrderUpdatePreservingDraft = (next: Order) => {
     preserveRestoredWork.current = true;
     onChanged(next);
@@ -10262,8 +15026,51 @@ function OrderDetail({
     workflowRole === "owner" || Boolean(session.permissions?.includes("orders.despatch"));
   const canViewAudit = workflowRole === "owner" || Boolean(session.permissions?.includes("orders.audit.view"));
   const canEditOrder = workflowRole === "owner" || Boolean(session.permissions?.includes("orders.edit"));
+  const canDirectEditReadyPrepared = order.status === "ready"
+    && (workflowRole === "owner" || canEditOrder || canPrepare)
+    && (!order.approvalForm || order.approvalForm.status === "rejected" || (order.approvalForm.status === "draft" && !order.approvalForm.submittedForApproval));
   const ownsOrder = order.createdByUserId ? order.createdByUserId === session.id : order.createdBy === session.name;
   const canDeferDelivery = canEditOrder || Boolean(session.permissions?.includes("orders.create")) || ownsOrder;
+  const canSplitReady = workflowRole === "owner"
+    || Boolean(session.permissions?.includes("orders.merge_ready"))
+    || canEditOrder
+    || Boolean(session.permissions?.includes("orders.create"));
+  const openSplitReady = () => {
+    setError("");
+    setSplitSelection(
+      order.items.map((item) => ({
+        selected: false,
+        quantity: Number(item.preparedQuantity ?? item.quantity) || 0,
+        rollCount: Math.max(0, Math.trunc(Number(item.preparedRollCount ?? item.orderedRollCount) || 0)),
+      })),
+    );
+    setSplitReadyOpen(true);
+  };
+  const submitSplitReady = async () => {
+    const selectedItems = splitSelection
+      .map((entry, itemIndex) => ({ itemIndex, ...entry }))
+      .filter((entry) => entry.selected && (entry.quantity > 0 || entry.rollCount > 0))
+      .map(({ itemIndex, quantity, rollCount }) => ({ itemIndex, quantity, rollCount }));
+    if (!selectedItems.length) {
+      setError("Yeni siparişe ayrılacak en az bir ürün veya miktar seçin.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api<{ order: Order; splitOrder: Order }>(`/api/orders/${order.id}/split-ready`, {
+        method: "POST",
+        body: JSON.stringify({ items: selectedItems }),
+      });
+      setSplitReadyOpen(false);
+      onChanged(result.order);
+      setNotice(`Yeni Hazır sipariş oluşturuldu: ${result.splitOrder.number}`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Sipariş bölünemedi.");
+    } finally {
+      setBusy(false);
+    }
+  };
   const canDeleteOrder = workflowRole === "owner" || Boolean(session.permissions?.includes("orders.delete")) || ownsOrder;
   const canLockOrder = workflowRole === "owner" || Boolean(session.permissions?.includes("orders.lock"));
   const toggleOrderLock = async () => {
@@ -10392,14 +15199,23 @@ function OrderDetail({
   );
 
   useEffect(() => {
+    const prevOrderId = lastSyncedOrderKeyRef.current.split(":")[0];
+    const nextOrderKey = `${order.id}:${order.updatedAt || ""}:${order.status}`;
+    if (prevOrderId !== order.id) {
+      despatchDraftDirty.current = false;
+      deliveryNoteDirty.current = false;
+    } else if (lastSyncedOrderKeyRef.current === nextOrderKey) {
+      return;
+    }
+    lastSyncedOrderKeyRef.current = nextOrderKey;
     const keepLocalWork = preserveRestoredWork.current;
     preserveRestoredWork.current = false;
-    if (!keepLocalWork) setItems(prepareItems(order));
-    if (!keepLocalWork) setCustomerName(order.customerName);
-    if (!keepLocalWork) setNote(order.note ?? "");
+    if (!keepLocalWork && !editing && !correctingPrepared) setItems(prepareItems(order));
+    if (!keepLocalWork && !editing) setCustomerName(order.customerName);
+    if (!keepLocalWork && !editing) setNote(order.note ?? "");
     setActiveEditors(order.activeEditors ?? []);
-    if (!keepLocalWork) setDeliveryNote(order.deliveryNote ?? "");
-    if (!keepLocalWork) setDeliverySelection(order.items.map((item, itemIndex) => {
+    if (!keepLocalWork && !deliveryNoteDirty.current) setDeliveryNote(order.deliveryNote ?? "");
+    if (!keepLocalWork && !deliveryNoteDirty.current) setDeliverySelection(order.items.map((item, itemIndex) => {
       const despatchItem = order.despatchScope === "partial"
         ? order.despatchItems?.find((entry) => entry.itemIndex === itemIndex)
         : undefined;
@@ -10415,7 +15231,7 @@ function OrderDetail({
       setWithoutDespatch(order.withoutDespatch ?? false);
     }
     if (!keepLocalWork) setDespatchScope(order.despatchScope ?? "full");
-  }, [order]);
+  }, [order, editing, correctingPrepared]);
 
   useEffect(() => {
     let cancelled = false;
@@ -10679,12 +15495,30 @@ function OrderDetail({
       return;
     }
     setEditReason(reason);
+    const hasApprovedForm = order.approvalForm?.status === "approved" || order.approvalForm?.exportDocuments?.proforma?.status === "approved";
+    const canReviseApproved = workflowRole === "owner" || Boolean(session.permissions?.includes("order_forms.reject_approved"));
+    let reviseApprovedForm = false;
+    let submitRevisedForm = false;
+    if (hasApprovedForm && canReviseApproved) {
+      reviseApprovedForm = window.confirm(
+        `Bu siparişin onaylı formu (${order.approvalForm?.number || ""}) bulunuyor.\n\nEski onaylı sürüm geçmişe (Göster) alınıp, güncel ürünlerle yeni taslak oluşturulsun ve tekrar onaya gönderilsin mi?\n\n• Tamam = Formu da güncelle ve onaya gönder\n• İptal = Yalnız siparişi güncelle`,
+      );
+      submitRevisedForm = reviseApprovedForm;
+    }
     setBusy(true);
     setError("");
     try {
       const next = await api<Order>(`/api/orders/${order.id}`, {
         method: "PATCH",
-        body: JSON.stringify({ customerName, note, items, editReason: reason, removedItems }),
+        body: JSON.stringify({
+          customerName,
+          note,
+          deliveryMethod,
+          items,
+          editReason: reason,
+          removedItems,
+          ...(reviseApprovedForm ? { reviseApprovedForm: true, submitRevisedForm } : {}),
+        }),
       });
       setEditing(false);
       setEditReason("");
@@ -11108,7 +15942,7 @@ function OrderDetail({
                 </button>
               </>
             )}
-            {["ready", "delivered"].includes(order.status) && workflowRole === "owner" && correctingPrepared && (
+            {["ready", "delivered"].includes(order.status) && (workflowRole === "owner" || canDirectEditReadyPrepared) && correctingPrepared && (
               <>
                 <button className="secondary" disabled={busy} onClick={() => { setItems(order.items.map((item) => ({ ...item }))); setPreparedCorrectionReason(""); setCorrectingPrepared(false); }}>
                   Vazgeç
@@ -11118,7 +15952,8 @@ function OrderDetail({
                 </button>
               </>
             )}
-            {!isWarehousePrepMode && (canEditOrder || canRollback || canLockOrder || canDeferDelivery || canDeleteOrder || isOwner) && (
+            {((!isWarehousePrepMode && (canEditOrder || canRollback || canLockOrder || canDeferDelivery || canDeleteOrder || isOwner)) ||
+              (isWarehousePrepMode && canRollback && order.status === "preparing" && !order.exportPackingRequired)) && (
               <div className="order-detail-more-wrap">
                 <button
                   ref={moreBtnRef}
@@ -11149,7 +15984,7 @@ function OrderDetail({
                           : undefined
                       }
                     >
-                      {canEditOrder && !editing && !correctingPrepared && (
+                      {!isWarehousePrepMode && canEditOrder && !editing && !correctingPrepared && (
                         <button
                           type="button"
                           role="menuitem"
@@ -11168,45 +16003,82 @@ function OrderDetail({
                             setEditing(true);
                           }}
                         >
-                          <Pencil aria-hidden="true" /> {ui.editOrder}
+                          <Pencil aria-hidden="true" /> {order.status === "ready" ? "Ürün çıkar / Siparişi düzenle" : ui.editOrder}
+                        </button>
+                      )}
+                      {canDirectEditReadyPrepared && !editing && !correctingPrepared && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={busy}
+                          onClick={() => {
+                            setMoreActionsOpen(false);
+                            setItems(order.items.map((item) => ({ ...item })));
+                            setCorrectingPrepared(true);
+                            setPreparedCorrectionReason("");
+                            setNotice("");
+                            setError("");
+                          }}
+                        >
+                          <Pencil aria-hidden="true" /> Hazırlanan Mt / Rulo Değiştir
                         </button>
                       )}
                       {order.status === "preparing" && !order.exportPackingRequired && canRollback && (
                         <button type="button" role="menuitem" disabled={busy} onClick={() => { setMoreActionsOpen(false); setRollbackReason(""); setRollbackTarget("new"); }}>
-                          <RotateCcw aria-hidden="true" /> {ui.back}
+                          <RotateCcw aria-hidden="true" /> Önceki aşamaya gönder
                         </button>
                       )}
-                      {order.status === "ready" && canRollback && !order.parentOrderId && (
+                      {order.status === "ready" && canRollback && (
                         <button type="button" role="menuitem" disabled={busy} onClick={() => { setMoreActionsOpen(false); setRollbackReason(""); setRollbackTarget("preparing"); }}>
-                          <RotateCcw aria-hidden="true" /> {ui.back}
+                          <RotateCcw aria-hidden="true" /> Önceki aşamaya gönder
                         </button>
                       )}
-                      {canLockOrder && (
+                      {order.status === "ready" && canSplitReady && !order.lockedAt && !order.isDeferredDelivery && (order.items.length > 1 || order.items.some((item) => (Number(item.preparedQuantity ?? item.quantity) || 0) > 0 || (Number(item.preparedRollCount ?? item.orderedRollCount) || 0) > 1)) && (
+                        <button type="button" role="menuitem" disabled={busy} onClick={() => { setMoreActionsOpen(false); openSplitReady(); }}>
+                          <Layers3 aria-hidden="true" /> Siparişi böl
+                        </button>
+                      )}
+                      {!isWarehousePrepMode && canLockOrder && (
                         <button type="button" role="menuitem" disabled={busy} onClick={() => { setMoreActionsOpen(false); void toggleOrderLock(); }}>
                           {order.lockedAt ? <LockOpen aria-hidden="true" /> : <Lock aria-hidden="true" />} {order.lockedAt ? "Kilidi aç" : "Kilitle"}
                         </button>
                       )}
-                      {["new", "preparing", "ready"].includes(order.status) && canDeferDelivery && !order.deliveryWaitingSourceId && (
+                      {!isWarehousePrepMode && (canEditOrder || canDeferDelivery || Boolean(session.permissions?.includes("orders.deliver")) || Boolean(session.permissions?.includes("orders.prepare"))) && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={busy}
+                          onClick={() => {
+                            setMoreActionsOpen(false);
+                            setDeliveryMethod(order.deliveryMethod ?? { carrier: "own_vehicle", target: "customer", detail: "" });
+                            setError("");
+                            setDeliveryMethodModalOpen(true);
+                          }}
+                        >
+                          <Truck aria-hidden="true" /> Teslim şeklini değiştir
+                        </button>
+                      )}
+                      {!isWarehousePrepMode && ["new", "preparing", "ready"].includes(order.status) && canDeferDelivery && !order.deliveryWaitingSourceId && (
                         <button type="button" role="menuitem" disabled={busy} onClick={() => { setMoreActionsOpen(false); void openDeferDelivery(); }}>
                           <Truck aria-hidden="true" /> Teslimatı ertele
                         </button>
                       )}
-                      {canDeleteOrder && ["new", "preparing", "ready"].includes(order.status) && (
+                      {!isWarehousePrepMode && canDeleteOrder && ["new", "preparing", "ready"].includes(order.status) && (
                         <button type="button" role="menuitem" disabled={busy} onClick={() => { setMoreActionsOpen(false); void archiveOrder(); }}>
                           <Archive aria-hidden="true" /> Arşivle
                         </button>
                       )}
-                      {canDeleteOrder && ["new", "preparing", "ready"].includes(order.status) && (
+                      {!isWarehousePrepMode && canDeleteOrder && ["new", "preparing", "ready"].includes(order.status) && (
                         <button type="button" role="menuitem" disabled={busy} onClick={() => { setMoreActionsOpen(false); void cancelOrder(); }}>
                           <X aria-hidden="true" /> İptal et
                         </button>
                       )}
-                      {isOwner && (
+                      {!isWarehousePrepMode && isOwner && (
                         <button type="button" role="menuitem" disabled={busy} onClick={() => { setMoreActionsOpen(false); void setOrderTestMode(!order.isTest); }}>
                           <Settings2 aria-hidden="true" /> {order.isTest ? "Test modunu kapat" : "Test moduna al"}
                         </button>
                       )}
-                      {canDeleteOrder && (
+                      {!isWarehousePrepMode && canDeleteOrder && (
                         <button type="button" role="menuitem" className="danger" disabled={busy} onClick={() => { setMoreActionsOpen(false); deleteOrder(); }}>
                           <Trash2 aria-hidden="true" /> {ui.deleteOrder}
                         </button>
@@ -11223,6 +16095,101 @@ function OrderDetail({
       >
         {notice && <p className="form-success">{notice}</p>}
         {error && <p className="form-error">{error}</p>}
+        {(order.warehouseChangeNotice?.summary || order.hasExtraAdditions || order.pendingWarehouseChange || order.isChangeCard) && (
+          <div className="warehouse-change-banner">
+            <div>
+              <strong>
+                {order.isChangeCard
+                  ? `Değişiklik / Ek Ürün Kartı (Ana: ${order.parentOrderNumber || ""})`
+                  : order.pendingWarehouseChange
+                    ? `Değişiklik Bekleniyor (${order.pendingWarehouseChange.changeOrderNumber})`
+                    : order.warehouseChangeNotice?.summary
+                      ? "Depo Ürün Değişikliği / İade"
+                      : "Siparişe Ek Ürün Eklendi"}
+              </strong>
+              {(order.pendingWarehouseChange?.summary || order.warehouseChangeNotice?.summary) && (
+                <p>{order.pendingWarehouseChange?.summary || order.warehouseChangeNotice?.summary}</p>
+              )}
+              {order.hasExtraAdditions && !order.warehouseChangeNotice?.summary && !order.pendingWarehouseChange?.summary && (
+                <p>Bu siparişe sonradan ek ürün eklendi. Aşağıda EK ÜRÜN etiketli satırları kontrol edin.</p>
+              )}
+            </div>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              {order.isChangeCard && order.isRemovalOnlyChangeCard && (isOwner || workflowRole === "warehouse" || canPrepare) && (
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      const next = await api<Order>(`/api/orders/${order.id}`, {
+                        method: "PATCH",
+                        body: JSON.stringify({ confirmRemovalChangeCard: true }),
+                      });
+                      onChanged(next);
+                      onClose();
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : "İade onaylanamadı.");
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  İadeyi tamamladım / Rafa geri koydum (Onayla)
+                </button>
+              )}
+              {(order.isChangeCard || order.pendingWarehouseChange) && (canEditOrder || isOwner || canPrepare) && (
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={busy}
+                  onClick={async () => {
+                    if (!window.confirm("Bu değişiklik kartını iptal edip (çıkarılan ürün varsa ana siparişe geri yükleyerek) geri almak istiyor musunuz?")) return;
+                    setBusy(true);
+                    try {
+                      const next = await api<Order>(`/api/orders/${order.id}`, {
+                        method: "PATCH",
+                        body: JSON.stringify({ cancelPendingChangeCard: true, cancellationReason: "Değişiklik kartı iptal edildi" }),
+                      });
+                      onChanged(next);
+                      if (order.isChangeCard) onClose();
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : "Değişiklik kartı iptal edilemedi.");
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  Değişikliği iptal et (Geri al)
+                </button>
+              )}
+              {!order.isChangeCard && !order.pendingWarehouseChange && (workflowRole === "owner" || workflowRole === "warehouse" || canPrepare) && (
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      const next = await api<Order>(`/api/orders/${order.id}`, {
+                        method: "PATCH",
+                        body: JSON.stringify({ acknowledgeWarehouseChanges: true }),
+                      });
+                      onChanged(next);
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : "İşaret kaldırılamadı.");
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  Gördüm / İşareti kaldır
+                </button>
+              )}
+            </div>
+          </div>
+        )}
         {correctingPrepared && (
           <label className="prepared-correction-reason">
             <span>Düzenleme nedeni <b>*</b></span>
@@ -11248,7 +16215,7 @@ function OrderDetail({
               >
                 Hazırlama <b>{items.length}</b>
               </button>
-              {((order.status === "ready" || order.status === "delivered") || (order.attachments || []).some((a) => !a.deletedAt)) && (
+              {((order.status === "ready" || order.status === "delivered") || order.exportPackingRequired || (order.attachments || []).some((a) => !a.deletedAt)) && (
                 <button
                   type="button"
                   role="tab"
@@ -11282,6 +16249,12 @@ function OrderDetail({
             </div>
             {(order.isTest || order.lockedAt || order.isLoanReturn) && (
               <div className="order-detail-mini-flags">
+                {formatDeliveryMethodLabel(order.deliveryMethod) && (
+                  <span className="order-mini-flag loan" title="Teslim şekli">
+                    <Truck aria-hidden="true" />
+                    {formatDeliveryMethodLabel(order.deliveryMethod)}
+                  </span>
+                )}
                 {order.isTest && (
                   <button
                     type="button"
@@ -11354,6 +16327,10 @@ function OrderDetail({
               onChange={(event) => setEditReason(event.target.value)}
               placeholder="Düzenleme nedeni"
               required
+            />
+            <DeliveryMethodPicker
+              value={deliveryMethod}
+              onChange={setDeliveryMethod}
             />
           </div>
         ) : order.note ? (
@@ -11436,6 +16413,7 @@ function OrderDetail({
                   <small>
                     {item.productCode}
                     {isManual && <span className="external-item-badge" style={{ marginLeft: item.productCode ? 6 : 0 }}>Harici / Özel Birim</span>}
+                    {item.isExtraAddition && <span className="extra-addition-pill">EK ÜRÜN</span>}
                   </small>
                   <strong>{item.productName}</strong>
                   {item.lineNote && (
@@ -12120,7 +17098,7 @@ function OrderDetail({
         {!order.inheritedApprovalForm && !order.isLoanReturn && (order.status === "ready" || order.status === "delivered" || order.exportPackingRequired) &&
           (canSell || (order.exportPackingRequired && canPrepare)) && (
             order.keepSeparateForms ? (
-              <div style={{ display: "grid", gap: "0.55rem" }}>
+              <div className={order.exportPackingRequired ? "export-packing-entry" : undefined} style={{ display: "grid", gap: "0.55rem" }}>
                 {(order.mergeSourceOrderIds?.length ? order.mergeSourceOrderIds : (order.mergedOrderIds || []))
                   .map((sourceId) => allOrders.find((candidate) => candidate.id === sourceId))
                   .filter((source): source is Order => Boolean(source))
@@ -12155,7 +17133,7 @@ function OrderDetail({
                   ))}
               </div>
             ) : (
-            <section className="approval-entry">
+            <section className={`approval-entry${order.exportPackingRequired ? " export-packing-entry" : ""}`}>
               <div>
                 <small>{order.exportPackingRequired ? "İHRACAT PALET HAZIRLIĞI" : "SİPARİŞ ONAY FORMU"}</small>
                 <strong>
@@ -12370,22 +17348,31 @@ function OrderDetail({
               })}
             </div>
             )}
-            {order.businessDate && order.businessDate < new Date().toLocaleDateString("en-CA") && (
-              <label className="actual delivery-date-picker">
-                <span>Gerçek teslim tarihi (eski günden devreden sipariş)</span>
-                <input
-                  type="date"
-                  min={order.businessDate}
-                  max={new Date().toLocaleDateString("en-CA")}
-                  value={deliveryDate}
-                  onChange={(event) => setDeliveryDate(event.target.value)}
-                />
-              </label>
-            )}
+            {(() => {
+              const todayIso = new Date().toLocaleDateString("en-CA");
+              const earliestCarriedDate = order.rolloverHistory?.map((entry) => entry.fromDate).filter(Boolean).sort()[0]
+                || order.businessDate
+                || "";
+              return earliestCarriedDate && earliestCarriedDate < todayIso ? (
+                <label className="actual delivery-date-picker">
+                  <span>Gerçek teslim tarihi (eski günden devreden sipariş)</span>
+                  <input
+                    type="date"
+                    min={earliestCarriedDate}
+                    max={todayIso}
+                    value={deliveryDate}
+                    onChange={(event) => setDeliveryDate(event.target.value)}
+                  />
+                </label>
+              ) : null;
+            })()}
             <textarea
               rows={3}
               value={deliveryNote}
-              onChange={(event) => setDeliveryNote(event.target.value)}
+              onChange={(event) => {
+                deliveryNoteDirty.current = true;
+                setDeliveryNote(event.target.value);
+              }}
               placeholder={ui.deliveryNote}
             />
             <div className="delivery-proof-actions">
@@ -12749,6 +17736,42 @@ function OrderDetail({
             </details>
           )}
       </Modal>
+      {deliveryMethodModalOpen && (
+        <Modal
+          title="Teslim şeklini değiştir"
+          subtitle={`${order.number} · ${order.customerName}`}
+          onClose={() => { if (!busy) setDeliveryMethodModalOpen(false); }}
+        >
+          <DeliveryMethodPicker value={deliveryMethod} onChange={setDeliveryMethod} />
+          <div className="modal-actions">
+            <button className="secondary" type="button" disabled={busy} onClick={() => setDeliveryMethodModalOpen(false)}>Vazgeç</button>
+            <button
+              className="primary"
+              type="button"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setError("");
+                try {
+                  const next = await api<Order>(`/api/orders/${order.id}`, {
+                    method: "PATCH",
+                    body: JSON.stringify({ deliveryMethod }),
+                  });
+                  onChanged(next);
+                  setDeliveryMethodModalOpen(false);
+                  setNotice("Teslim şekli güncellendi.");
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : "Teslim şekli güncellenemedi");
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              Kaydet
+            </button>
+          </div>
+        </Modal>
+      )}
       {rollbackTarget && (
         <Modal
           title="Siparişi geri gönder"
@@ -12769,6 +17792,36 @@ function OrderDetail({
           <div className="modal-actions">
             <button className="secondary" type="button" disabled={busy} onClick={() => { setRollbackTarget(null); setRollbackReason(""); }}>Vazgeç</button>
             <button className="primary" type="button" disabled={busy || !rollbackReason.trim()} onClick={() => void changeStatus(rollbackTarget, rollbackReason)}>Geri gönder</button>
+          </div>
+        </Modal>
+      )}
+      {splitReadyOpen && (
+        <Modal
+          title="Siparişi ikiye böl"
+          subtitle={`${order.number} · ${order.customerName} — Seçilen ürünler yeni Hazır siparişe ayrılır.`}
+          onClose={() => { if (!busy) setSplitReadyOpen(false); }}
+        >
+          <div className="partial-delivery-picker">
+            <header><div><b>Yeni siparişe ayrılacak ürünler</b><small>İki ayrı sipariş formu oluşturmak için ayırmak istediğiniz ürünleri seçin.</small></div><span>{splitSelection.filter((entry) => entry.selected).length}/{order.items.length}</span></header>
+            {order.items.map((item, index) => {
+              const entry = splitSelection[index] || { selected: false, quantity: 0, rollCount: 0 };
+              const maxQuantity = Number(item.preparedQuantity ?? item.quantity) || 0;
+              const maxRolls = Math.max(0, Math.trunc(Number(item.preparedRollCount ?? item.orderedRollCount) || 0));
+              return (
+                <article className={entry.selected ? "selected" : ""} key={`split-${item.productId}-${index}`}>
+                  <label className="partial-delivery-check">
+                    <input type="checkbox" checked={entry.selected} onChange={(event) => setSplitSelection((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, selected: event.target.checked } : row))} />
+                    <span><b>{item.productName}</b><small>{item.productCode || "-"} · Hazır: {preparedQuantityLabel(item)}</small></span>
+                  </label>
+                  <label><span>Ayrılacak mt</span><input type="number" min="0" max={maxQuantity} step="0.01" disabled={!entry.selected || maxQuantity <= 0} value={entry.selected && entry.quantity > 0 ? entry.quantity : ""} placeholder={maxQuantity > 0 ? String(maxQuantity) : "-"} onChange={(event) => setSplitSelection((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, quantity: event.target.value === "" ? 0 : Math.max(0, Number(event.target.value) || 0) } : row))} /></label>
+                  <label><span>Ayrılacak rulo</span><input type="number" min="0" max={maxRolls} step="1" disabled={!entry.selected || maxRolls <= 0} value={entry.selected && entry.rollCount > 0 ? entry.rollCount : ""} placeholder={maxRolls > 0 ? String(maxRolls) : "-"} onChange={(event) => setSplitSelection((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, rollCount: event.target.value === "" ? 0 : Math.max(0, Math.trunc(Number(event.target.value) || 0)) } : row))} /></label>
+                </article>
+              );
+            })}
+          </div>
+          <div className="modal-actions">
+            <button className="secondary" type="button" disabled={busy} onClick={() => setSplitReadyOpen(false)}>Vazgeç</button>
+            <button className="primary" type="button" disabled={busy || !splitSelection.some((entry) => entry.selected && (entry.quantity > 0 || entry.rollCount > 0))} onClick={() => void submitSplitReady()}>Yeni siparişe ayır</button>
           </div>
         </Modal>
       )}
@@ -13108,6 +18161,10 @@ function ApprovalFormEditor({
   const [error, setError] = useState("");
   const [proxyApprovalDialogOpen, setProxyApprovalDialogOpen] = useState(false);
   const [proxyApprovalNote, setProxyApprovalNote] = useState("");
+  const [backupProformaOpen, setBackupProformaOpen] = useState(false);
+  const [backupDelta, setBackupDelta] = useState("1");
+  const [backupPrices, setBackupPrices] = useState<number[]>([]);
+  const [backupManualLines, setBackupManualLines] = useState<ApprovalFormLine[]>([]);
   const [archivePath, setArchivePath] = useState(initial.archive?.windowsPath ?? initial.archive?.path ?? "");
   const [archiveActionNotice, setArchiveActionNotice] = useState("");
   const [detailPageBreak, setDetailPageBreak] = useState(false);
@@ -13133,11 +18190,13 @@ function ApprovalFormEditor({
     (initial.status === "rejected" && canEdit)),
   );
   const automaticApprovalStarted = useRef(false);
+  const [rateQueryDate, setRateQueryDate] = useState(() => initial.exchangeRateDate || initial.date);
   const [ratePublicationDate, setRatePublicationDate] = useState(initial.exchangeRateDate || "");
   const [rateRefresh, setRateRefresh] = useState(0);
   const [rateStatus, setRateStatus] = useState({ key: "", ready: false, loading: false });
-  const rateKey = `${form.currency}:${form.date}`;
-  const savedRateKey = `${initial.currency}:${initial.date}`;
+  const effectiveRateDate = rateQueryDate || form.date;
+  const rateKey = `${form.currency}:${effectiveRateDate}`;
+  const savedRateKey = `${initial.currency}:${initial.exchangeRateDate || initial.date}`;
   // 1 yalnız TRY için anlamlıdır; eski ihracat taslaklarında varsayılan olarak
   // yazıldığı için USD/EUR tarafında bunu kaydedilmiş TCMB kuru saymıyoruz.
   const hasSavedRate = Boolean(order.approvalForm && (initial.currency === "TRY" || Number(initial.exchangeRate) > 1));
@@ -13309,7 +18368,7 @@ function ApprovalFormEditor({
       overallDiscountRate: current.overallDiscountRate === 0
         ? defaultExportDiscount(current.customerName ?? "")
         : current.overallDiscountRate,
-      lines: lines.map((line) => ({ ...line, vatRate: 0 })),
+      lines: lines.map((line) => ({ ...line, vatRate: Number(line.vatRate) || 0 })),
       status: "draft",
       approvedAt: undefined,
       approvedBy: undefined,
@@ -13372,7 +18431,7 @@ function ApprovalFormEditor({
     let cancelled = false;
     setRateStatus({ key: rateKey, ready: false, loading: true });
     setRatePublicationDate("");
-    requestOrderRate(form.currency, form.date, rateRefresh > 0).then(result => {
+    requestOrderRate(form.currency, effectiveRateDate, rateRefresh > 0).then(result => {
       if (cancelled) return;
       setForm(current => ({ ...current, exchangeRate: result.rate, exchangeRateDate: result.date }));
       setRatePublicationDate(result.date);
@@ -13383,7 +18442,7 @@ function ApprovalFormEditor({
       setError(cause instanceof Error ? cause.message : "TCMB kuru alınamadı. Kuru güncelle ile tekrar deneyin.");
     });
     return () => { cancelled = true; };
-  }, [form.currency, form.date, form.documentType, previewOnly, rateRefresh]);
+  }, [form.currency, effectiveRateDate, form.documentType, previewOnly, rateRefresh]);
   const labels =
     language === "az"
       ? {
@@ -13576,7 +18635,7 @@ function ApprovalFormEditor({
   const isAssignedRepresentative = form.salesRepresentativeUserId === session.id || Boolean(normalizedRepresentative && normalizedRepresentative === normalizedSessionName);
   const canApprove = !isHistoricalMerge && (workflowRole(session.role) === "owner" || (allowApproval && (
     Boolean(session.permissions?.includes("order_forms.approve")) ||
-    ((Boolean(session.permissions?.includes("orders.approve")) || workflowRole(session.role) === "sales") && (ownsOrder || isAssignedRepresentative)) || canManageExportForm)));
+    (Boolean(session.permissions?.includes("orders.approve")) && (ownsOrder || isAssignedRepresentative)) || canManageExportForm)));
   const canRejectApproved = workflowRole(session.role) === "owner" || Boolean(session.permissions?.includes("order_forms.reject_approved")) || canManageExportForm;
   const canReject = !isHistoricalMerge && (form.status === "approved" ? canRejectApproved : canApprove);
   const archiveRenderedForm = async (savedDocument?: ApprovalForm) => {
@@ -13594,8 +18653,26 @@ function ApprovalFormEditor({
     const html = `<!doctype html><html><head><meta charset="utf-8"><style>${css}</style></head><body>${paperRef.current.outerHTML}</body></html>`;
     return api<{ path: string; filename: string; order: Order }>(
       `/api/orders/${order.id}/approval-form/archive`,
-      { method: "POST", body: JSON.stringify({ html }) },
+      { method: "POST", body: JSON.stringify({ html, expectedUpdatedAt: documentToArchive.updatedAt }) },
     );
+  };
+  const refreshDomesticPdf = async () => {
+    if (busy || hasFormChanges || !order.approvalForm?.updatedAt) return;
+    setBusy(true);
+    setError("");
+    setArchiveActionNotice("");
+    try {
+      const archived = await archiveRenderedForm(order.approvalForm);
+      const oldKey = getOrderPdfCacheKey(order);
+      if (oldKey) clientPdfPreviewCache.delete(oldKey);
+      setArchivePath(archived.path);
+      setArchiveActionNotice("PDF sayfa düzeni yenilendi. Formun onay durumu ve bilgileri değiştirilmedi.");
+      onSaved(archived.order);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "PDF yenilenemedi.");
+    } finally {
+      setBusy(false);
+    }
   };
   const rejectForm = async () => {
     const reason = window.prompt("Ret sebebini yazın:", "");
@@ -13857,6 +18934,54 @@ function ApprovalFormEditor({
       setBusy(false);
     }
   };
+  const openBackupProforma = () => {
+    setError("");
+    setBackupDelta("1");
+    setBackupPrices(form.lines.map((line) => Number(line.unitPrice) || 0));
+    setBackupManualLines([]);
+    setBackupProformaOpen(true);
+  };
+  const applyBackupDelta = () => {
+    const delta = Number(String(backupDelta).replace(",", "."));
+    if (!Number.isFinite(delta)) return;
+    setBackupPrices(form.lines.map((line) => Math.max(0, Number(((Number(line.unitPrice) || 0) + delta).toFixed(4)))));
+  };
+  const generateBackupProformaPdf = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      if (backupManualLines.some((line) => !line.productName.trim() || !(line.quantity > 0) || !Number.isFinite(line.unitPrice) || line.unitPrice < 0 || (Number(line.innerQuantity) > 0 && !line.innerUnit))) {
+        throw new Error("Manuel ürünlerde ürün adı, miktar, fiyat ve varsa alt birimi kontrol edin.");
+      }
+      const payloadLines = backupPrices.map((unitPrice) => ({ unitPrice: Math.max(0, Number(unitPrice) || 0) }));
+      const saved = await api<{ order: Order; revisionId: string; updatedAt: string }>(`/api/orders/${order.id}/approval-form/backup-proforma`, {
+        method: "POST",
+        body: JSON.stringify({ backupLines: payloadLines, manualLines: backupManualLines }),
+      });
+      onSaved(saved.order);
+      const response = await fetch(`/api/orders/${order.id}/approval-form/preview-pdf`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          documentType: "proforma",
+          expectedUpdatedAt: saved.updatedAt,
+        }),
+      });
+      if (!response.ok) {
+        const payload = await response.json().catch(() => ({}));
+        throw new Error(payload.error || "Yedek Proforma PDF oluşturulamadı.");
+      }
+      const blob = await response.blob();
+      const filenameBase = (form.customerName || order.customerName).replace(/[\\/:*?"<>|]/g, "-").trim();
+      setBackupProformaOpen(false);
+      onPreviewPdf?.(blob, saved.order, `${filenameBase} - Yedek Proforma.pdf`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Yedek Proforma PDF oluşturulamadı.");
+    } finally {
+      setBusy(false);
+    }
+  };
   useEffect(() => {
     if (!previewOnly || !onPreviewPdf || previewPdfStarted.current) return;
     previewPdfStarted.current = true;
@@ -13899,6 +19024,17 @@ function ApprovalFormEditor({
         <Printer size={15} aria-hidden="true" />
         <span>{labels.print}</span>
       </button>
+      {!isProforma && isMultiPage && canEdit && order.approvalForm?.archive?.path && !hasFormChanges && (
+        <button type="button" className="secondary" disabled={busy} onClick={() => void refreshDomesticPdf()} title="Kayıtlı form bilgilerini değiştirmeden arşivdeki PDF sayfa düzenini yeniler.">
+          <RotateCcw size={15} aria-hidden="true" /><span>PDF düzenini yenile</span>
+        </button>
+      )}
+      {form.documentType === "proforma" && (
+        <button type="button" className="secondary" disabled={busy} onClick={openBackupProforma} title="Asıl Proforma ve Commercial Invoice'a dokunmadan farklı fiyatlı yedek Proforma PDF oluşturur.">
+          <FileText size={15} aria-hidden="true" />
+          <span>Yedek Proforma</span>
+        </button>
+      )}
       {canEdit && !editing && (
         <button type="button" className="secondary" disabled={busy} onClick={beginApprovalEditing}>
           <Pencil size={15} aria-hidden="true" />
@@ -13965,15 +19101,44 @@ function ApprovalFormEditor({
     <>
     {showApprovalTransition && (
       <div className="approval-transition-layer" role="status" aria-live="polite" aria-busy={!error}>
-        <div className={`approval-transition-card${error ? " has-error" : ""}`}>
-          <div className="approval-transition-mark" aria-hidden="true"><AriXLogo /></div>
-          <span className="approval-transition-orbit" aria-hidden="true" />
-          <strong>{error ? "Onay tamamlanamadı" : "Onaylanıyor"}</strong>
-          <p>{error || (rateReady ? "Form onaylanıyor ve güncel görüntü hazırlanıyor…" : "Güncel kur bilgisi hazırlanıyor…")}</p>
-          {error && (
-            <div className="approval-transition-actions">
-              <button type="button" className="secondary" onClick={onClose}>Forma dön</button>
+        <div className={`approval-transition-card modern-approval-sheet${error ? " has-error" : ""}`}>
+          <div className="approval-transition-top">
+            <div className="approval-transition-brand">
+              <span className="approval-transition-logo-static" aria-hidden="true"><AriXLogo /></span>
+              <div>
+                <small>{form.number || order.number}</small>
+                <strong>{order.customerName}</strong>
+              </div>
             </div>
+            <span className={`approval-transition-badge ${error ? "error" : "busy"}`}>
+              {error ? "Tamamlanamadı" : "Onaylanıyor"}
+            </span>
+          </div>
+          <div className="approval-transition-steps">
+            <div className={`approval-step ${error ? "error" : rateReady ? "active" : "pending"}`}>
+              <span className="approval-step-dot">{rateReady ? <Check aria-hidden="true" /> : <b>1</b>}</span>
+              <div>
+                <b>Onay ve kur doğrulaması</b>
+                <small>{rateReady ? "Onay kaydı ve arşiv işleniyor" : "Güncel TCMB kuru alınıyor…"}</small>
+              </div>
+            </div>
+            <div className={`approval-step ${error ? "pending" : rateReady ? "pulse" : "pending"}`}>
+              <span className="approval-step-dot"><b>2</b></span>
+              <div>
+                <b>PDF belgesi hazırlanıyor</b>
+                <small>Güncel onaylı form ekrana yansıtılacak</small>
+              </div>
+            </div>
+          </div>
+          {error ? (
+            <>
+              <p className="approval-transition-error-msg">{error}</p>
+              <div className="approval-transition-actions">
+                <button type="button" className="secondary" onClick={onClose}>Forma dön</button>
+              </div>
+            </>
+          ) : (
+            <div className="approval-transition-bar" aria-hidden="true"><i /></div>
           )}
         </div>
       </div>
@@ -14160,7 +19325,22 @@ function ApprovalFormEditor({
                   ? `${ratePublicationDate} tarihli efektif satış kuru`
                   : rateReady ? "Kayıtlı kur" : rateStatus.loading ? "Kur alınıyor..." : "Kur bekleniyor"}
               </small>
-              {form.documentType === "domestic" && form.currency !== "TRY" && canEdit && <button type="button" className="secondary" disabled={busy || rateStatus.loading} onClick={() => { setError(""); setRateRefresh(value => value + 1); }}>Kuru güncelle</button>}
+              {form.documentType === "domestic" && form.currency !== "TRY" && canEdit && (
+                <div style={{ display: "flex", gap: "6px", alignItems: "center", marginTop: "6px" }}>
+                  <input
+                    type="date"
+                    aria-label="Kur tarihi"
+                    title="Kur tarihi"
+                    value={rateQueryDate}
+                    disabled={busy || rateStatus.loading}
+                    onChange={(event) => {
+                      setError("");
+                      setRateQueryDate(event.target.value || form.date);
+                    }}
+                  />
+                  <button type="button" className="secondary" disabled={busy || rateStatus.loading} onClick={() => { setError(""); setRateRefresh(value => value + 1); }}>Kuru güncelle</button>
+                </div>
+              )}
             </label>}
           </div>
           {isProforma && <div className="approval-customer-fields approval-export-fields">
@@ -15012,7 +20192,8 @@ function ApprovalFormEditor({
               </button>
             </div>
           </div>
-          <article className={`approval-paper ${!isMultiPage ? "is-single-page-fit" : "is-multi-page"}`} ref={paperRef} lang={isProforma ? "en" : "tr"}>
+          <article className={`approval-paper ${!isMultiPage ? "is-single-page-fit" : "is-multi-page"}${!isProforma && isMultiPage ? " is-domestic-flow" : ""}`} ref={paperRef} lang={isProforma ? "en" : "tr"}>
+            <div className="approval-page-sheet approval-page-sheet-1">
             <header className="approval-paper-header">
               <div className="approval-brand-bar">
                 <div className="approval-company-identity">
@@ -15137,7 +20318,7 @@ function ApprovalFormEditor({
                   const catalogLine = products.some((product) =>
                     (line.productId != null && String(product.id) === String(line.productId)) ||
                     (Boolean(line.productCode?.trim()) && [product.code, product.sku].some((code) => code?.trim().toLocaleUpperCase("tr") === line.productCode.trim().toLocaleUpperCase("tr"))));
-                  const showExternalUnits = line.manual === true && !catalogLine;
+                  const showExternalUnits = line.manual === true && (line.backupManual || !catalogLine);
                   const squareMeters =
                     line.quantity * (Number(line.width) || 1.42);
                   const exportUnit = line.unit ?? "M2";
@@ -15177,14 +20358,12 @@ function ApprovalFormEditor({
                     </tr>
                   );
                 })}
-              </tbody>
-              {isPackingList && <tfoot className="approval-packing-totals">
-                <tr>
+                {isPackingList && <tr className="approval-packing-totals">
                   <td colSpan={4}><b>TOTAL WEIGHT</b><small>{packingDistribution.length} pallets · {packingDistribution.reduce((sum, value) => sum + value, 0)} rolls</small></td>
                   <td><small>Total net</small><b>{packingTotalNetWeight.toLocaleString("tr-TR", { maximumFractionDigits: 2 })} kg</b></td>
                   <td><small>Total gross</small><b>{packingTotalGrossWeight.toLocaleString("tr-TR", { maximumFractionDigits: 2 })} kg</b></td>
-                </tr>
-              </tfoot>}
+                </tr>}
+              </tbody>
             </table>
             {isMultiPage && (
               <footer className="approval-page-footer approval-page-1-footer">
@@ -15193,11 +20372,13 @@ function ApprovalFormEditor({
                 <span>{isProforma ? "Secure document management" : "Güvenli belge yönetimi"} &nbsp; | &nbsp; {new Date(form.date).getFullYear() || new Date().getFullYear()}</span>
               </footer>
             )}
+            </div>
             {isMultiPage && (
               <div className="approval-page-break-divider" aria-hidden="true">
                 <span>{isProforma ? "── PAGE 2 ──" : "── 2. SAYFA ──"}</span>
               </div>
             )}
+            <div className="approval-page-sheet approval-page-sheet-2">
             {isMultiPage && (
               <div className="approval-running-header">
                 <div className="approval-running-brand">
@@ -15383,6 +20564,7 @@ function ApprovalFormEditor({
               <span className="approval-footer-page-tag">{isMultiPage ? (isProforma ? "Page 2 / 2" : "Sayfa 2 / 2") : (isProforma ? "Page 1 / 1" : "Sayfa 1 / 1")}</span>
               <span>{isProforma ? "Secure document management" : "Güvenli belge yönetimi"} &nbsp; | &nbsp; {new Date(form.date).getFullYear() || new Date().getFullYear()}</span>
             </footer>
+            </div>
           </article>
         </section>
       </div>
@@ -15401,24 +20583,433 @@ function ApprovalFormEditor({
         </div>
       )}
     </Modal>
+    {backupProformaOpen && (
+      <Modal
+        title="Yedek Proforma PDF"
+        subtitle={`${form.number || order.number} · Asıl Proforma ve Commercial Invoice değişmez.`}
+        onClose={() => { if (!busy) setBackupProformaOpen(false); }}
+        wide
+      >
+        <div style={{ display: "grid", gap: "12px" }}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center", padding: "10px 12px", borderRadius: "10px", background: "var(--surface-soft, #f8fafc)", border: "1px solid var(--line, #e2e8f0)" }}>
+            <span style={{ fontSize: "12.5px", fontWeight: 700 }}>Tüm satırlara birim fiyat farkı ({form.currency}):</span>
+            <input
+              type="text"
+              inputMode="decimal"
+              value={backupDelta}
+              onChange={(event) => setBackupDelta(event.target.value)}
+              style={{ width: "90px" }}
+              aria-label="Tüm satırlara birim fiyat farkı"
+            />
+            <button type="button" className="secondary" disabled={busy} onClick={applyBackupDelta}>Tümüne uygula</button>
+            <button type="button" className="secondary" disabled={busy} onClick={() => setBackupPrices(form.lines.map((line) => Number(line.unitPrice) || 0))}>Orijinale döndür</button>
+          </div>
+          <div style={{ display: "grid", gap: "6px", maxHeight: "340px", overflowY: "auto" }}>
+            {form.lines.map((line, index) => (
+              <div key={`backup-line-${index}`} style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) auto 120px", gap: "10px", alignItems: "center", padding: "8px 10px", border: "1px solid var(--line, #e2e8f0)", borderRadius: "10px" }}>
+                <div>
+                  <b style={{ display: "block", fontSize: "13px" }}>{line.productName}</b>
+                  <small style={{ color: "#64748b", fontSize: "11px" }}>{line.productCode || "-"} · {line.quantity} {line.unit} · Orijinal: {Number(line.unitPrice).toLocaleString("tr-TR", { maximumFractionDigits: 4 })} {form.currency}</small>
+                </div>
+                <span style={{ fontSize: "11.5px", color: "#64748b" }}>Yedek fiyat</span>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={backupPrices[index] ?? line.unitPrice}
+                  onChange={(event) => {
+                    const nextVal = Math.max(0, Number(event.target.value) || 0);
+                    setBackupPrices((current) => current.map((val, idx) => (idx === index ? nextVal : val)));
+                  }}
+                />
+              </div>
+            ))}
+          </div>
+          <div className="backup-manual-header">
+            <div><b>Manuel ürünler</b><small>Yalnızca bu yedek proformaya eklenir.</small></div>
+            <button type="button" className="secondary" disabled={busy} onClick={() => setBackupManualLines((current) => [...current, { productId: null, productCode: "", productName: "", quantity: 1, rollCount: 0, width: 1, unitPrice: 0, discountRate: 0, vatRate: 0, unit: "BUCKET", manual: true }])}>+ Manuel ürün ekle</button>
+          </div>
+          {backupManualLines.map((line, index) => {
+            const update = (patch: Partial<ApprovalFormLine>) => setBackupManualLines((current) => current.map((item, i) => i === index ? { ...item, ...patch } : item));
+            const unitOptions: Array<[NonNullable<ApprovalFormLine["unit"]>, string]> = [["BUCKET", "Kova"], ["LT", "Litre"], ["KG", "Kilogram"], ["PCS", "Adet"], ["BOX", "Kutu / koli"], ["ROLL", "Rulo"], ["M", "Metre"], ["ML", "Mililitre"], ["GR", "Gram"], ["SET", "Set"], ["PALLET", "Palet"], ["BAG", "Çuval"], ["CRATE", "Kasa"], ["BUNDLE", "Paket"]];
+            return <div className="backup-manual-card" key={index}>
+              <div className="backup-manual-card-header"><b>Manuel ürün {index + 1}</b><button type="button" className="danger-quiet" disabled={busy} onClick={() => setBackupManualLines((current) => current.filter((_, i) => i !== index))}><Trash2 size={14} /> Kaldır</button></div>
+              <div className="backup-manual-grid">
+                <label><span>Ürün adı</span><input value={line.productName} onChange={(e) => update({ productName: e.target.value })} /></label>
+                <label><span>Ürün kodu</span><input value={line.productCode} onChange={(e) => update({ productCode: e.target.value })} /></label>
+                <label><span>Miktar</span><input type="number" min="0" step="0.001" value={line.quantity || ""} onChange={(e) => update({ quantity: Number(e.target.value) })} /></label>
+                <label><span>Ana birim / paket</span><select value={line.unit} onChange={(e) => update({ unit: e.target.value as ApprovalFormLine["unit"] })}>{unitOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+                <label><span>Alt birim</span><select value={line.innerUnit || ""} onChange={(e) => update({ innerUnit: (e.target.value || undefined) as ApprovalFormLine["innerUnit"] })}><option value="">Yok</option>{unitOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+                <label><span>Bir paketteki miktar</span><input type="number" min="0" step="0.001" placeholder="Opsiyonel" value={line.innerQuantity || ""} onChange={(e) => update({ innerQuantity: Number(e.target.value) || undefined })} /></label>
+                <label><span>Birim fiyat ({form.currency})</span><input type="number" min="0" step="any" value={line.unitPrice} onChange={(e) => update({ unitPrice: Number(e.target.value) })} /></label>
+                {Number(line.innerQuantity) > 0 && line.innerUnit && <label><span>Fiyat esası</span><select value={line.priceBasis || "PACKAGE"} onChange={(e) => update({ priceBasis: e.target.value as "PACKAGE" | "CONTENT" })}><option value="PACKAGE">Ana birim / paket</option><option value="CONTENT">Alt birim</option></select></label>}
+                <label><span>GTİP / HS kodu</span><input value={line.hsCode || ""} onChange={(e) => update({ hsCode: e.target.value })} /></label>
+              </div>
+            </div>;
+          })}
+          {error && <div role="alert" className="form-error">{error}</div>}
+          <div className="modal-actions">
+            <button type="button" className="secondary" disabled={busy} onClick={() => setBackupProformaOpen(false)}>Vazgeç</button>
+            <button type="button" className="primary" disabled={busy} onClick={() => void generateBackupProformaPdf()}>
+              {busy ? "Hazırlanıyor…" : "Yedek Proforma PDF Aç"}
+            </button>
+          </div>
+        </div>
+      </Modal>
+    )}
     {proxyApprovalDialogOpen && (
       <Modal
+        className="proxy-approval-modal"
         title="Temsilci adına onay"
         subtitle={`${form.salesRepresentative || "Atanan satış temsilcisi"} için onay notu`}
-        onClose={() => setProxyApprovalDialogOpen(false)}
+        onClose={() => {
+          setProxyApprovalDialogOpen(false);
+          if (approvalTransitionOnly) onClose();
+        }}
       >
         <div className="proxy-approval-confirm">
           <p>Bu formu atanan satış temsilcisi yerine onaylıyorsunuz. Not, işlem geçmişinde ve onay bildiriminde görünecek.</p>
           <label htmlFor="proxy-approval-note">Onay notu</label>
           <textarea id="proxy-approval-note" autoFocus rows={3} maxLength={500} value={proxyApprovalNote} onChange={(event) => setProxyApprovalNote(event.target.value)} />
           <div className="modal-actions">
-            <button type="button" className="secondary" onClick={() => setProxyApprovalDialogOpen(false)}>Vazgeç</button>
+            <button type="button" className="secondary" onClick={() => { setProxyApprovalDialogOpen(false); if (approvalTransitionOnly) onClose(); }}>Vazgeç</button>
             <button type="button" className="primary" disabled={busy || !proxyApprovalNote.trim()} onClick={() => { setProxyApprovalDialogOpen(false); void save("approved", proxyApprovalNote); }}>Notla onayla</button>
           </div>
         </div>
       </Modal>
     )}
     </>
+  );
+}
+
+function AccountProfileModal({
+  session,
+  isOnboarding,
+  onClose,
+  onSaved,
+}: {
+  session: Session;
+  isOnboarding: boolean;
+  onClose: () => void;
+  onSaved: (updated: Session) => void;
+}) {
+  const [name, setName] = useState(session.name || "");
+  const [username, setUsername] = useState(session.username || "");
+  const [email, setEmail] = useState(session.email || "");
+  const [phone, setPhone] = useState(session.phone || "");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [verificationCode, setVerificationCode] = useState("");
+  const [verificationSent, setVerificationSent] = useState(false);
+  const [verificationBusy, setVerificationBusy] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  const emailChanged = email.trim().toLocaleLowerCase("en-US") !== (session.email || "").trim().toLocaleLowerCase("en-US");
+  const isEmailVerified = Boolean(session.emailVerified && !emailChanged && email.trim());
+  const requiresPassword = Boolean(session.passwordChangeRequired || !session.passwordEnabled);
+  const needsCurrentPassword = Boolean(session.passwordEnabled && !session.passwordChangeRequired);
+  const hasChanges =
+    name.trim() !== (session.name || "").trim() ||
+    username.trim().toLowerCase() !== (session.username || "").trim().toLowerCase() ||
+    emailChanged ||
+    phone.trim() !== (session.phone || "").trim() ||
+    Boolean(newPassword.trim()) ||
+    Boolean(verificationCode.trim());
+
+  const sendVerificationCode = async () => {
+    const cleanEmail = email.trim();
+    if (!cleanEmail || !cleanEmail.includes("@")) {
+      setError("Doğrulama kodu göndermek için önce geçerli bir e-posta adresi girin.");
+      return;
+    }
+    setVerificationBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await request<{ ok?: boolean; smtpConfigured?: boolean; message?: string }>(
+        "/api/auth/email-verification-request",
+        {
+          method: "POST",
+          body: JSON.stringify({ email: cleanEmail }),
+        },
+      );
+      if (res.smtpConfigured !== false) {
+        setVerificationSent(true);
+      }
+      setNotice(res.message || "6 haneli doğrulama kodu e-posta adresinize gönderildi.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Doğrulama kodu gönderilemedi.");
+    } finally {
+      setVerificationBusy(false);
+    }
+  };
+
+  const confirmCodeOnly = async () => {
+    if (!verificationCode.trim()) {
+      setError("E-postanıza gelen 6 haneli kodu girin.");
+      return;
+    }
+    setVerificationBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await request<{ data: Session; message?: string }>("/api/auth/email-verification-confirm", {
+        method: "POST",
+        body: JSON.stringify({ email: email.trim(), code: verificationCode.trim() }),
+      });
+      setVerificationCode("");
+      setVerificationSent(false);
+      setNotice(res.message || "E-posta adresiniz doğrulandı ✓");
+      if (res.data) {
+        onSaved(res.data);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Doğrulama kodu onaylanamadı.");
+    } finally {
+      setVerificationBusy(false);
+    }
+  };
+
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setError("");
+    setNotice("");
+    if (name.trim().length < 2) {
+      setError("Ad ve soyad en az 2 karakter olmalıdır.");
+      return;
+    }
+    if (!email.trim() || !email.includes("@")) {
+      setError("Geçerli bir e-posta adresi girmeniz zorunludur.");
+      return;
+    }
+    if (requiresPassword && !newPassword) {
+      setError("Lütfen hesabınız için bir şifre belirleyin.");
+      return;
+    }
+    if (newPassword && newPassword !== confirmPassword) {
+      setError("Yeni şifre ve şifre tekrarı birbiriyle eşleşmiyor.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await request<{ data: Session }>("/api/auth/profile", {
+        method: "POST",
+        body: JSON.stringify({
+          name: name.trim(),
+          username: username.trim(),
+          email: email.trim(),
+          phone: phone.trim(),
+          ...(newPassword
+            ? {
+                currentPassword,
+                newPassword,
+              }
+            : {}),
+          ...(verificationCode.trim() ? { verificationCode: verificationCode.trim() } : {}),
+        }),
+      });
+      onSaved(res.data);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Bilgiler kaydedilemedi.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      title={isOnboarding ? "Hesabınızı Tamamlayın (Kayıt & Şifre)" : "Profilim ve Hesap Ayarları"}
+      subtitle={
+        isOnboarding
+          ? "Ad-soyadınızı ve kullanıcı adınızı kontrol edin, e-postanızı doğrulayın ve şifrenizi belirleyin."
+          : "Ad-soyad, kullanıcı adı, e-posta doğrulama ve şifre yenileme işlemleri"
+      }
+      onClose={onClose}
+      className="account-profile-modal"
+    >
+      <form className="account-profile-form" onSubmit={handleSubmit}>
+        <div className="account-top-actions">
+          <button type="button" className="secondary" disabled={busy} onClick={onClose}>
+            {isOnboarding ? "Daha Sonra Yap" : "Kapat"}
+          </button>
+          <button type="submit" className="primary" disabled={busy || !hasChanges}>
+            {busy ? "Kaydediliyor…" : "Kaydet"}
+          </button>
+        </div>
+
+        {isOnboarding && (
+          <div className="account-onboarding-banner">
+            <b>Merhaba {session.name}! Hesabınızda eksik adımlar var:</b>
+            <span>
+              {!session.passwordEnabled || session.passwordChangeRequired
+                ? "• Henüz kendinize ait bir giriş şifresi belirlemediniz. "
+                : ""}
+              {!isEmailVerified ? "• E-posta adresiniz henüz 6 haneli kod ile doğrulanmadı." : ""}
+              {" "}Bu adımları tamamlayana kadar uygulamaya her girişinizde bu hatırlatma penceresi açılacaktır.
+            </span>
+          </div>
+        )}
+
+        {error && <p className="form-error">{error}</p>}
+        {notice && <p className="form-notice">{notice}</p>}
+
+        <div className="account-profile-section">
+          <h4>Kişisel Bilgiler & E-posta</h4>
+          <div className="account-profile-grid">
+            <label>
+              <span>Ad Soyad *</span>
+              <input
+                required
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Adınız ve Soyadınız"
+              />
+            </label>
+            <label>
+              <span>Kullanıcı Adı (@username) *</span>
+              <input
+                required
+                value={username}
+                onChange={(e) => setUsername(e.target.value.replace(/^@+/, "").toLowerCase().replace(/\s+/g, "."))}
+                placeholder="Örn. ulku"
+              />
+            </label>
+            <label>
+              <span>Telefon</span>
+              <input
+                type="tel"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="+90 5xx xxx xx xx"
+              />
+            </label>
+          </div>
+
+          <div className="account-email-block">
+            <label>
+              <span className="account-email-label-row">
+                <span>E-posta Adresi *</span>
+                {email.trim() && (
+                  <small className={isEmailVerified ? "email-badge verified" : "email-badge unverified"}>
+                    {isEmailVerified ? "Doğrulandı ✓" : "Doğrulanmadı"}
+                  </small>
+                )}
+              </span>
+              <div className="account-email-input-row">
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => {
+                    setEmail(e.target.value);
+                    setVerificationSent(false);
+                  }}
+                  placeholder="ornek@firma.com"
+                />
+                {!isEmailVerified && (
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={verificationBusy || !email.trim().includes("@")}
+                    onClick={() => void sendVerificationCode()}
+                  >
+                    {verificationBusy ? "Gönderiliyor…" : verificationSent ? "Kodu Tekrar Gönder" : "Doğrulama Kodu Gönder"}
+                  </button>
+                )}
+              </div>
+            </label>
+
+            {(!isEmailVerified && (verificationSent || verificationCode)) && (
+              <div className="account-otp-row">
+                <label>
+                  <span>E-postanıza gelen 6 haneli doğrulama kodu</span>
+                  <div className="account-email-input-row">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      placeholder="Örn. 482910"
+                      value={verificationCode}
+                      onChange={(e) => setVerificationCode(e.target.value.replace(/\D/g, ""))}
+                    />
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={verificationBusy || verificationCode.length < 6}
+                      onClick={() => void confirmCodeOnly()}
+                    >
+                      Kodu Doğrula
+                    </button>
+                  </div>
+                </label>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="account-profile-section">
+          <h4>{requiresPassword ? "Yeni Şifre Belirleyin (Zorunlu)" : !session.passwordEnabled ? "Şifre Belirleme (Henüz Şifreniz Yok)" : "Şifre Yenileme (İsteğe Bağlı)"}</h4>
+          <p className="account-profile-hint">
+            {requiresPassword
+              ? "Geçici şifre ile giriş yaptınız. En az 8 karakter, bir büyük harf, bir küçük harf ve bir rakam içeren yeni şifrenizi belirleyin."
+              : !session.passwordEnabled
+                ? "Hesabınızda henüz tanımlı bir şifre bulunmuyor (Google ile giriş yaptınız). E-posta ve şifre ile de giriş yapabilmek için doğrudan yeni şifrenizi belirleyebilirsiniz."
+                : "Şifrenizi değiştirmek istemiyorsanız bu alanları boş bırakabilirsiniz. En az 8 karakter, büyük/küçük harf ve rakam içermelidir."}
+          </p>
+          <div className="account-profile-grid">
+            {needsCurrentPassword && (
+              <label className="full-span">
+                <span>Mevcut Şifre</span>
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  placeholder="Şifre değiştirmek için mevcut şifrenizi girin"
+                />
+              </label>
+            )}
+            <label>
+              <span>Yeni Şifre {requiresPassword ? "*" : ""}</span>
+              <input
+                type="password"
+                autoComplete="new-password"
+                required={requiresPassword}
+                minLength={8}
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="En az 8 karakter (Büyük/küçük harf + rakam)"
+              />
+            </label>
+            <label>
+              <span>Yeni Şifre (Tekrar) {requiresPassword ? "*" : ""}</span>
+              <input
+                type="password"
+                autoComplete="new-password"
+                required={requiresPassword || Boolean(newPassword)}
+                minLength={8}
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="Yeni şifrenizi tekrar yazın"
+              />
+            </label>
+          </div>
+        </div>
+
+        <div className="modal-actions">
+          <button type="button" className="secondary" disabled={busy} onClick={onClose}>
+            {isOnboarding ? "Daha Sonra Yap" : "Kapat"}
+          </button>
+          <button type="submit" className="primary" disabled={busy || !hasChanges}>
+            {busy ? "Kaydediliyor…" : isOnboarding ? "Kaydı Tamamla ve Başla" : "Değişiklikleri Kaydet"}
+          </button>
+        </div>
+      </form>
+    </Modal>
   );
 }
 
@@ -15446,7 +21037,8 @@ function Login({
     password: "",
     companyCode: "",
   });
-  const [reset, setReset] = useState({ email: "", password: "", confirm: "" });
+  const [reset, setReset] = useState({ email: "", code: "", password: "", confirm: "" });
+  const [resetCodeSent, setResetCodeSent] = useState(false);
   const [googleCredential, setGoogleCredential] = useState("");
   const [companyCode, setCompanyCode] = useState("");
   const [pending, setPending] = useState(false);
@@ -15598,25 +21190,35 @@ function Login({
       const payload = await request<{ message?: string }>("/api/auth/password-reset-request", {
         method: "POST", body: JSON.stringify({ email: reset.email }),
       });
-      setNotice(payload.message || "Bu e-poçt qeydiyyatlıdırsa, şifrə yeniləmə bağlantısı göndərildi.");
+      setResetCodeSent(true);
+      setNotice(payload.message || "E-posta adresinize 6 haneli doğrulama kodu ve şifre sıfırlama bağlantısı gönderildi.");
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Şifrə yeniləmə bağlantısı göndərilmədi.");
+      setError(cause instanceof Error ? cause.message : "Şifre yenileme kodu gönderilemedi.");
     } finally { setBusy(false); }
   };
 
   const confirmPasswordReset = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (reset.password !== reset.confirm) { setError("Şifrələr eyni deyil."); return; }
+    if (reset.password !== reset.confirm) { setError("Şifreler birbiriyle eşleşmiyor."); return; }
     setBusy(true);
     setError("");
     try {
-      await request("/api/auth/password-reset-confirm", { method: "POST", body: JSON.stringify({ token: resetToken, password: reset.password }) });
+      await request("/api/auth/password-reset-confirm", {
+        method: "POST",
+        body: JSON.stringify({
+          token: resetToken,
+          email: reset.email,
+          code: reset.code,
+          password: reset.password,
+        }),
+      });
       window.history.replaceState({}, document.title, window.location.pathname);
       setMode("login");
-      setReset({ email: "", password: "", confirm: "" });
-      setNotice("Şifrəniz yeniləndi. Yeni şifrənizlə daxil ola bilərsiniz.");
+      setResetCodeSent(false);
+      setReset({ email: "", code: "", password: "", confirm: "" });
+      setNotice("Şifreniz başarıyla yenilendi. Yeni şifrenizle giriş yapabilirsiniz.");
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Şifrə yenilənmədi.");
+      setError(cause instanceof Error ? cause.message : "Şifre yenilenemedi.");
     } finally { setBusy(false); }
   };
 
@@ -15656,7 +21258,7 @@ function Login({
           </div>
           <div className="login-heading">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
-            <span><b>{mode === "reset-request" ? "Şifrəni yenilə" : mode === "reset-confirm" ? "Yeni şifrə qurun" : mode === "register" ? "Qeydiyyat müraciəti" : "Hesabınıza daxil olun"}</b><small>{mode === "reset-request" ? "E-poçtunuza təhlükəsiz, tək istifadəlik bağlantı göndərəcəyik." : mode === "reset-confirm" ? "Ən az 8 simvol, böyük hərf, kiçik hərf və rəqəm istifadə edin." : mode === "register" ? "Şirkət sahibinin təsdiqindən sonra girişiniz açılacaq." : "Sifariş məlumatları yalnız icazəli istifadəçilər üçün açıqdır."}</small></span>
+            <span><b>{mode === "reset-request" ? "Şifrəni yenilə" : mode === "reset-confirm" ? "Yeni şifrə qurun" : mode === "register" ? "Qeydiyyat müraciəti" : "Hesabınıza daxil olun"}</b><small>{mode === "reset-request" ? "E-postanıza 6 haneli doğrulama kodu göndereceğiz." : mode === "reset-confirm" ? "Ən az 8 simvol, böyük hərf, kiçik hərf və rəqəm istifadə edin." : mode === "register" ? "Şirkət sahibinin təsdiqindən sonra girişiniz açılacaq." : "E-posta adresiniz veya kullanıcı adınız (Ad Soyad) ile giriş yapın."}</small></span>
           </div>
           {pending ? (
             <div className="pending-box">
@@ -15666,12 +21268,22 @@ function Login({
               </span>
             </div>
           ) : mode === "reset-request" ? (
-            <form onSubmit={requestPasswordReset}>
-              <button type="button" className="text-button back-link" onClick={() => { setMode("login"); setError(""); setNotice(""); }}>← Girişe dön</button>
-              <label><span>E-poçt</span><input type="email" autoComplete="email" required value={reset.email} onChange={(event) => setReset((current) => ({ ...current, email: event.target.value }))} /></label>
-              <p className="reset-help">Bağlantı 30 dəqiqə qüvvədə qalır və yalnız bir dəfə istifadə oluna bilər.</p>
-              <button disabled={busy} className="primary full">{busy ? "Göndərilir..." : "Bağlantı göndər"}</button>
-            </form>
+            <div className="reset-flow-wrap">
+              <button type="button" className="text-button back-link" onClick={() => { setMode("login"); setResetCodeSent(false); setError(""); setNotice(""); }}>← Girişe dön</button>
+              <form onSubmit={requestPasswordReset}>
+                <label><span>E-posta Adresi</span><input type="email" autoComplete="email" required value={reset.email} onChange={(event) => setReset((current) => ({ ...current, email: event.target.value }))} placeholder="Hesabınıza kayıtlı e-posta" /></label>
+                <p className="reset-help">E-postanıza 6 haneli doğrulama kodu gönderilir (30 dakika geçerlidir).</p>
+                <button disabled={busy} className="primary full">{busy ? "Gönderiliyor..." : resetCodeSent ? "Kodu Tekrar Gönder" : "6 Haneli Kod Gönder"}</button>
+              </form>
+              {resetCodeSent && (
+                <form onSubmit={confirmPasswordReset} style={{ marginTop: 14, paddingTop: 14, borderTop: "1px solid rgba(148,163,184,0.25)" }}>
+                  <label><span>6 Haneli Doğrulama Kodu</span><input type="text" inputMode="numeric" maxLength={6} required placeholder="Örn. 482910" value={reset.code} onChange={(event) => setReset((current) => ({ ...current, code: event.target.value.replace(/\D/g, "") }))} /></label>
+                  <label><span>Yeni Şifre</span><input type="password" autoComplete="new-password" minLength={8} required value={reset.password} onChange={(event) => setReset((current) => ({ ...current, password: event.target.value }))} /></label>
+                  <label><span>Yeni Şifre (Tekrar)</span><input type="password" autoComplete="new-password" minLength={8} required value={reset.confirm} onChange={(event) => setReset((current) => ({ ...current, confirm: event.target.value }))} /></label>
+                  <button disabled={busy || reset.code.length < 6} className="primary full">{busy ? "Yenileniyor..." : "Kodu Doğrula ve Şifreyi Yenile"}</button>
+                </form>
+              )}
+            </div>
           ) : mode === "reset-confirm" ? (
             <form onSubmit={confirmPasswordReset}>
               <label><span>Yeni şifrə</span><input type="password" autoComplete="new-password" minLength={8} required value={reset.password} onChange={(event) => setReset((current) => ({ ...current, password: event.target.value }))} /></label>
@@ -15683,11 +21295,12 @@ function Login({
             <>
               <form onSubmit={passwordLogin}>
                 <label>
-                  <span>E-poçt</span>
+                  <span>E-posta veya Kullanıcı Adı (Ad Soyad)</span>
                   <input
-                    type="email"
-                    autoComplete="email"
+                    type="text"
+                    autoComplete="username"
                     required
+                    placeholder="ornek@firma.com veya Ad Soyad"
                     value={login.email}
                     onChange={(e) =>
                       setLogin({ ...login, email: e.target.value })
