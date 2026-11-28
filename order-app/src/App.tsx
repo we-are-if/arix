@@ -9751,6 +9751,44 @@ const PRICE_LIST_NEXT_PAGE_MAX_COL_UNITS = 53;
 const PRICE_LIST_CORPORATE_FIRST_PAGE_UNITS = 48;
 const PRICE_LIST_CORPORATE_NEXT_PAGE_UNITS = 53;
 
+function buildCorporateFourColumns(
+  columns: Array<Array<PriceListColumnGroup>>,
+): Array<Array<PriceListColumnGroup>> {
+  const groups = columns.flat().sort((a, b) => a.order - b.order);
+  const result: Array<Array<PriceListColumnGroup>> = [[], [], [], []];
+  const totalUnits = groups.reduce((sum, group) => sum + group.rows.length + 1.2, 0);
+  const targetUnits = Math.ceil(totalUnits / 4);
+  let colIndex = 0;
+  let usedUnits = 0;
+
+  for (const group of groups) {
+    let rowIndex = 0;
+    while (rowIndex < group.rows.length) {
+      if (colIndex < 3 && usedUnits >= targetUnits - 1) {
+        colIndex += 1;
+        usedUnits = 0;
+      }
+      const availableRows = colIndex < 3
+        ? Math.max(1, Math.floor(targetUnits - usedUnits - 1.2))
+        : group.rows.length - rowIndex;
+      const take = Math.min(group.rows.length - rowIndex, availableRows);
+      result[colIndex].push({
+        ...group,
+        title: rowIndex > 0 ? `${group.title} (DEVAM)` : group.title,
+        rows: group.rows.slice(rowIndex, rowIndex + take),
+      });
+      usedUnits += take + 1.2;
+      rowIndex += take;
+      if (rowIndex < group.rows.length && colIndex < 3) {
+        colIndex += 1;
+        usedUnits = 0;
+      }
+    }
+  }
+
+  return result;
+}
+
 function paginatePriceListColumns(
   columns: Array<Array<PriceListColumnGroup>>,
   layoutVariant: PriceListLayoutVariant = "classic",
@@ -9905,9 +9943,8 @@ function PriceListPdfDocumentPages({
   const paginatedPages = useMemo(
     () => {
       if (!isCorporate) return paginatePriceListColumns(priceListColumns, layoutVariant);
-      const corporateProductPages = paginatePriceListColumns(priceListColumns, "corporate");
       return [
-        ...corporateProductPages,
+        buildCorporateFourColumns(priceListColumns),
         [[], [], []],
       ];
     },

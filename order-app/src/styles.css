@@ -14536,8 +14536,8 @@ textarea {
 
 .plp-corporate-columns {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 2mm;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1.4mm;
   flex: 1 1 auto;
   min-height: 0;
   margin: 0 7mm 4mm;
@@ -14546,26 +14546,27 @@ textarea {
 .plp-corporate-col {
   min-width: 0;
   overflow: hidden;
-  border: .25mm solid #dfe4ef;
-  border-radius: 2.4mm;
-  background: #fff;
+  border: .2mm solid #e5e7f1;
+  border-radius: 2.2mm;
+  background: rgba(255, 255, 255, .92);
 }
 
 .plp-corporate-col-head {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  min-height: 5mm;
+  min-height: 4.8mm;
   padding: 0 2mm;
-  background: #172554;
-  color: #fff;
+  border-bottom: .2mm solid #e4e2f8;
+  background: linear-gradient(90deg, #f5f3ff, #f0fdf8);
+  color: #5547e8;
   font-size: 4.8px;
   font-weight: 900;
   letter-spacing: .08em;
 }
 
 .plp-corporate-compact-group + .plp-corporate-compact-group {
-  border-top: .3mm solid #dfe4ef;
+  border-top: .2mm solid #e8eaf2;
 }
 
 .plp-corporate-compact-group > header {
@@ -14573,16 +14574,16 @@ textarea {
   align-items: center;
   justify-content: space-between;
   gap: 1mm;
-  min-height: 6mm;
-  padding: .8mm 2mm;
-  border-left: 1mm solid var(--arix-mint);
-  background: linear-gradient(90deg, #f0fdf8 0, #f6f7ff 72%, #fff 100%);
+  min-height: 5.4mm;
+  padding: .7mm 1.5mm;
+  border-left: .7mm solid var(--arix-mint);
+  background: linear-gradient(90deg, #f2fdf9 0, #f8f7ff 100%);
 }
 
 .plp-corporate-compact-group > header b {
   overflow: hidden;
   color: var(--arix-ink);
-  font-size: 5.7px;
+  font-size: 5.2px;
   font-weight: 900;
   line-height: 1.15;
   text-overflow: ellipsis;
@@ -14592,17 +14593,17 @@ textarea {
 .plp-corporate-compact-group > header small {
   flex: 0 0 auto;
   color: #64748b;
-  font-size: 4.6px;
+  font-size: 4.3px;
   font-weight: 750;
 }
 
 .plp-corporate-compact-row {
   display: grid;
-  grid-template-columns: 6mm minmax(0, 1fr) 15mm;
+  grid-template-columns: 4.5mm minmax(0, 1fr) 13.5mm;
   align-items: center;
   gap: 1mm;
-  min-height: 4.65mm;
-  padding: .35mm 1.6mm;
+  min-height: 4.45mm;
+  padding: .3mm 1.2mm;
   border-top: .18mm solid #edf0f5;
 }
 
@@ -14612,13 +14613,13 @@ textarea {
 
 .plp-corporate-seq {
   color: #9aa5b5;
-  font-size: 4.6px;
+  font-size: 4.2px;
   font-weight: 750;
 }
 
 .plp-corporate-product {
   display: grid;
-  grid-template-columns: 18mm minmax(0, 1fr);
+  grid-template-columns: 14mm minmax(0, 1fr);
   align-items: center;
   gap: 1mm;
   min-width: 0;
@@ -14627,7 +14628,7 @@ textarea {
 .plp-corporate-product b {
   overflow: hidden;
   color: var(--arix-violet);
-  font-size: 5px;
+  font-size: 4.5px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -14635,7 +14636,7 @@ textarea {
 .plp-corporate-product strong {
   overflow: hidden;
   color: #1e293b;
-  font-size: 5.25px;
+  font-size: 4.65px;
   font-weight: 750;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -14643,13 +14644,13 @@ textarea {
 
 .plp-corporate-compact-row > em {
   justify-self: end;
-  min-width: 13mm;
-  padding: .6mm .9mm;
-  border: .2mm solid #ddd9ff;
-  border-radius: 1.2mm;
-  background: #f5f3ff;
+  min-width: 12mm;
+  padding: .5mm .7mm;
+  border: .18mm solid #e4e0ff;
+  border-radius: 1mm;
+  background: #f8f7ff;
   color: #4938ca;
-  font-size: 5.4px;
+  font-size: 4.85px;
   font-style: normal;
   font-weight: 900;
   text-align: right;
