@@ -9748,46 +9748,8 @@ type PriceListColumnGroup = {
 
 const PRICE_LIST_FIRST_PAGE_MAX_COL_UNITS = 46;
 const PRICE_LIST_NEXT_PAGE_MAX_COL_UNITS = 53;
-const PRICE_LIST_CORPORATE_FIRST_PAGE_UNITS = 38;
-const PRICE_LIST_CORPORATE_NEXT_PAGE_UNITS = 49;
-
-function paginateCorporatePriceGroups(
-  columns: Array<Array<PriceListColumnGroup>>,
-): Array<Array<PriceListColumnGroup>> {
-  const groups = columns.flat().sort((a, b) => a.order - b.order);
-  const pages: Array<Array<PriceListColumnGroup>> = [];
-  let page: Array<PriceListColumnGroup> = [];
-  let used = 0;
-  const limit = 31;
-  for (const group of groups) {
-    let rowIndex = 0;
-    while (rowIndex < group.rows.length) {
-      const available = limit - used;
-      if (available < 4 && page.length) {
-        pages.push(page);
-        page = [];
-        used = 0;
-        continue;
-      }
-      const take = Math.min(group.rows.length - rowIndex, Math.max(1, Math.floor(limit - used - 2.2)));
-      const rows = group.rows.slice(rowIndex, rowIndex + take);
-      page.push({
-        ...group,
-        title: rowIndex ? `${group.title} · DEVAM` : group.title,
-        rows,
-      });
-      used += 2.2 + rows.length;
-      rowIndex += take;
-      if (rowIndex < group.rows.length) {
-        pages.push(page);
-        page = [];
-        used = 0;
-      }
-    }
-  }
-  if (page.length) pages.push(page);
-  return pages;
-}
+const PRICE_LIST_CORPORATE_FIRST_PAGE_UNITS = 48;
+const PRICE_LIST_CORPORATE_NEXT_PAGE_UNITS = 53;
 
 function paginatePriceListColumns(
   columns: Array<Array<PriceListColumnGroup>>,
@@ -9943,10 +9905,9 @@ function PriceListPdfDocumentPages({
   const paginatedPages = useMemo(
     () => {
       if (!isCorporate) return paginatePriceListColumns(priceListColumns, layoutVariant);
-      const corporateProductPages = paginateCorporatePriceGroups(priceListColumns);
+      const corporateProductPages = paginatePriceListColumns(priceListColumns, "corporate");
       return [
-        [[], [], []],
-        ...corporateProductPages.map((groups) => [groups, [], []]),
+        ...corporateProductPages,
         [[], [], []],
       ];
     },
@@ -9967,29 +9928,6 @@ function PriceListPdfDocumentPages({
         .filter(Boolean),
     [priceListPdfTerms],
   );
-
-  const categorySummaryItems = useMemo(() => {
-    const allGroups = priceListColumns.flat().sort((a, b) => a.order - b.order);
-    return allGroups.map((group) => {
-      const prices = group.rows.map((r) => r.price);
-      const minP = Math.min(...prices);
-      const maxP = Math.max(...prices);
-      const shortTitle = group.title
-        .replace(/\s*RENKLER\s*/gi, " ")
-        .replace(/\s+/g, " ")
-        .trim();
-      const priceText =
-        minP === maxP
-          ? `${sym}${minP.toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-          : `${sym}${minP.toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} – ${sym}${maxP.toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-      return {
-        title: shortTitle,
-        order: group.order,
-        count: group.rows.length,
-        priceText,
-      };
-    });
-  }, [priceListColumns, sym]);
 
   const totalPricedCount = useMemo(
     () => priceListColumns.flat().reduce((sum, g) => sum + g.rows.length, 0),
@@ -10148,60 +10086,33 @@ function PriceListPdfDocumentPages({
               </header>
             )}
 
-            {isFirstPage && isCorporate && categorySummaryItems.length > 0 && (
-              <div className="plp-corporate-cover">
-                <div className="plp-corporate-cover-heading">
-                  <span>ARIX RENK KOLEKSİYONU</span>
-                  <h3>Ürün grupları ve fiyat aralıkları</h3>
-                  <p>{totalPricedCount} ürün · {categorySummaryItems.length} özel koleksiyon · {priceListPdfCurrency}/m²</p>
-                </div>
-                <div className="plp-corporate-collection-grid">
-                  {categorySummaryItems.map((item) => (
-                    <div className={`plp-corporate-collection-card is-tone-${((item.order - 1) % 6) + 1}`} key={item.title}>
-                      <div className="plp-corporate-swatch-row" aria-hidden="true">
-                        <i /><i /><i /><i /><i />
-                      </div>
-                      <span>{String(item.order).padStart(2, "0")}</span>
-                      <b>{item.title}</b>
-                      <small>{item.count} ürün</small>
-                      <strong>{item.priceText}</strong>
-                    </div>
-                  ))}
-                </div>
-                <div className="plp-corporate-cover-note">
-                  <AriXLogo />
-                  <span><b>Seçili koleksiyon fiyatları</b><small>Yalnız fiyat tanımlanmış ürünler bu belgede listelenmiştir.</small></span>
-                </div>
-              </div>
-            )}
-
             {isCorporate ? (
-              !isFirstPage && !isLastPage && (
-                <div className="plp-corporate-catalog">
-                  <div className="plp-corporate-catalog-heading">
-                    <span>KOLEKSİYON FİYAT LİSTESİ</span>
-                    <b>{displayCustomerName}</b>
-                    <small>Ürün kodu · ürün adı · net birim fiyat</small>
-                  </div>
-                  {pageCols[0].map((group) => (
-                    <section className={`plp-corporate-catalog-group is-tone-${((group.order - 1) % 6) + 1}`} key={`${group.title}-${group.rows[0]?.code ?? "empty"}`}>
-                      <header>
-                        <div className="plp-corporate-catalog-mark"><i /><i /><i /></div>
-                        <span><b>{group.title}</b><small>{group.rows.length} ürün</small></span>
-                        <em>{priceListPdfCurrency}/m²</em>
-                      </header>
-                      <div className="plp-corporate-catalog-table-head">
-                        <span>SIRA</span><span>ÜRÜN KODU</span><span>ÜRÜN / RENK ADI</span><span>BİRİM FİYAT</span>
+              !isLastPage && (
+                <div className="plp-corporate-columns">
+                  {pageCols.map((colGroups, colIdx) => (
+                    <div className="plp-corporate-col" key={colIdx}>
+                      <div className="plp-corporate-col-head">
+                        <span>KOD / ÜRÜN</span><span>FİYAT</span>
                       </div>
-                      {group.rows.map((row) => (
-                        <div className="plp-corporate-catalog-row" key={row.code}>
-                          <span>{String(row.seq).padStart(2, "0")}</span>
-                          <b>{row.code}</b>
-                          <strong>{row.name}</strong>
-                          <em>{sym}{row.price.toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</em>
-                        </div>
+                      {colGroups.map((group) => (
+                        <section className="plp-corporate-compact-group" key={`${group.title}-${group.rows[0]?.code ?? "empty"}`}>
+                          <header>
+                            <b>{group.title}</b>
+                            <small>{group.rows.length} ürün</small>
+                          </header>
+                          {group.rows.map((row) => (
+                            <div className="plp-corporate-compact-row" key={row.code}>
+                              <span className="plp-corporate-seq">{String(row.seq).padStart(2, "0")}</span>
+                              <span className="plp-corporate-product">
+                                <b>{row.code}</b>
+                                <strong>{row.name}</strong>
+                              </span>
+                              <em>{sym}{row.price.toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</em>
+                            </div>
+                          ))}
+                        </section>
                       ))}
-                    </section>
+                    </div>
                   ))}
                 </div>
               )
