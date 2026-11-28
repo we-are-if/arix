@@ -18944,7 +18944,7 @@ function ApprovalFormEditor({
   const applyBackupDelta = () => {
     const delta = Number(String(backupDelta).replace(",", "."));
     if (!Number.isFinite(delta)) return;
-    setBackupPrices(form.lines.map((line) => Math.max(0, Number(((Number(line.unitPrice) || 0) + delta).toFixed(4)))));
+    setBackupPrices(form.lines.map((line) => Math.max(0, Number(((Number(line.unitPrice) || 0) + delta).toFixed(8)))));
   };
   const generateBackupProformaPdf = async () => {
     setBusy(true);
