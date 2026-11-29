@@ -13991,6 +13991,32 @@ textarea {
   margin: auto 10px 4px !important;
 }
 
+.price-list-pdf-page .plp-classic-audit-strip {
+  display: grid;
+  grid-template-columns: 1.45fr 1fr 1fr;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 5px 8px;
+  border: 1px solid #dfe5ef;
+  border-radius: 6px;
+  background: #f8fafc;
+  color: #475569;
+  font-size: 5.8px;
+  line-height: 1.25;
+}
+
+.price-list-pdf-page .plp-classic-audit-strip span {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.price-list-pdf-page .plp-classic-audit-strip b {
+  color: #5145e5;
+  font-size: 5.2px;
+  letter-spacing: .05em;
+}
+
 .price-list-pdf-page .plp-bottom-grid .approval-general-terms-main {
   min-height: 0 !important;
   padding: 5px 8px !important;
@@ -14338,7 +14364,7 @@ textarea {
   grid-template-columns: 1.38fr 1fr;
   gap: 7px;
   align-items: stretch;
-  margin: auto 10px 4px !important;
+  margin: 0 10px 4px !important;
 }
 
 .price-list-pdf-page .plp-corporate-terms-box {
@@ -14538,9 +14564,10 @@ textarea {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 1.4mm;
-  flex: 1 1 auto;
+  flex: 0 0 auto;
   min-height: 0;
   margin: 0 7mm 4mm;
+  align-items: start;
 }
 
 .plp-corporate-col {
@@ -14618,28 +14645,31 @@ textarea {
 }
 
 .plp-corporate-product {
-  display: grid;
-  grid-template-columns: 14mm minmax(0, 1fr);
+  display: flex;
   align-items: center;
-  gap: 1mm;
+  gap: .65mm;
   min-width: 0;
 }
 
 .plp-corporate-product b {
-  overflow: hidden;
+  flex: 0 0 auto;
+  max-width: 11.5mm;
+  overflow: visible;
   color: var(--arix-violet);
   font-size: 4.5px;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .plp-corporate-product strong {
-  overflow: hidden;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: visible;
   color: #1e293b;
-  font-size: 4.65px;
+  font-size: 4.55px;
   font-weight: 750;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.08;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .plp-corporate-compact-row > em {
@@ -14657,10 +14687,32 @@ textarea {
 }
 
 @media (max-width: 768px) {
+  .price-list-pdf-modal .modal-panel {
+    width: 100% !important;
+    max-width: none !important;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+  }
+  .price-list-pdf-modal .modal-body {
+    min-height: 0;
+    overflow-y: auto;
+    padding: 8px;
+  }
   .price-list-pdf-controls {
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 8px;
+  }
+  .price-list-pdf-controls .price-list-layout-field {
+    grid-column: 1 / -1;
+  }
+  .price-list-pdf-controls .price-list-layout-switch {
+    width: 100%;
+  }
+  .price-list-pdf-controls .price-list-layout-btn {
+    flex: 1 1 0;
+    min-width: 0;
   }
   .price-list-pdf-controls > button.primary,
   .price-list-pdf-controls > button.secondary {
@@ -14669,8 +14721,18 @@ textarea {
     justify-content: center;
   }
   .price-list-terms-toolbar {
-    flex-direction: column;
-    align-items: flex-start;
+    display: grid;
+    grid-template-columns: 1fr;
+    align-items: stretch;
+  }
+  .price-list-terms-lang-pills {
+    flex-wrap: nowrap;
+    width: 100%;
+    overflow-x: auto;
+    padding-bottom: 2px;
+  }
+  .price-list-terms-lang-btn {
+    flex: 0 0 auto;
   }
   .price-list-pdf-preview-scroll {
     padding: 8px;

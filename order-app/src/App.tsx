@@ -9943,10 +9943,7 @@ function PriceListPdfDocumentPages({
   const paginatedPages = useMemo(
     () => {
       if (!isCorporate) return paginatePriceListColumns(priceListColumns, layoutVariant);
-      return [
-        buildCorporateFourColumns(priceListColumns),
-        [[], [], []],
-      ];
+      return [buildCorporateFourColumns(priceListColumns)];
     },
     [priceListColumns, layoutVariant, isCorporate],
   );
@@ -10035,14 +10032,15 @@ function PriceListPdfDocumentPages({
                     <h2>Fiyat Teklifi / Fiyat Listesi</h2>
                     <span>Müşteriye özel tanımlanmış güncel ürün birim fiyat listesidir.</span>
                   </div>
-                  <div className="approval-status-badge approved">
-                    <i aria-hidden="true"><Check /></i>
-                    <span>
-                      <b>PVC FOLYO · {priceListPdfCurrency}/m²</b>
-                      <small>
-                        {priceListPdfSource === "ANTREPO_TRANSIT" ? "Antrepo / Transit fiyat listesi" : "Depo teslim fiyat listesi"}
-                      </small>
-                    </span>
+                  <div className="plp-timestamp-verification-box">
+                    <div className="plp-ts-top">
+                      <span className="plp-ts-dot" aria-hidden="true" />
+                      <b>ZAMAN DAMGALI BELGE</b>
+                    </div>
+                    <div className="plp-ts-grid">
+                      <span><small>OLUŞTURULMA ZAMANI</small><b>{formattedTimestamp}</b></span>
+                      <span><small>DOĞRULAMA KODU</small><b>{verificationHash}</b></span>
+                    </div>
                   </div>
                 </div>
 
@@ -10124,7 +10122,7 @@ function PriceListPdfDocumentPages({
             )}
 
             {isCorporate ? (
-              !isLastPage && (
+              pageCols.some((column) => column.length > 0) && (
                 <div className="plp-corporate-columns">
                   {pageCols.map((colGroups, colIdx) => (
                     <div className="plp-corporate-col" key={colIdx}>
@@ -10224,8 +10222,8 @@ function PriceListPdfDocumentPages({
                   </div>
                 </div>
               ) : (
-                termsItems.length > 0 && (
-                  <div className="approval-bottom-grid plp-bottom-grid">
+                <div className="approval-bottom-grid plp-bottom-grid">
+                  {termsItems.length > 0 && (
                     <div className="approval-general-terms approval-general-terms-main">
                       <div className="approval-condition-heading">
                         <ApprovalIcon kind="terms" />
@@ -10240,8 +10238,13 @@ function PriceListPdfDocumentPages({
                         ))}
                       </ul>
                     </div>
+                  )}
+                  <div className="plp-classic-audit-strip">
+                    <span><b>ZAMAN DAMGASI</b>{formattedTimestamp}</span>
+                    <span><b>DOĞRULAMA</b>{verificationHash}</span>
+                    <span><b>KAYDEDEN</b>{recordedByOverride || customerSalesRepresentative || "AriX Satış"}</span>
                   </div>
-                )
+                </div>
               )
             )}
 
@@ -12353,6 +12356,7 @@ function CustomersManagementPage({
               priceListColumns={priceListColumns}
               quoteNumberOverride={selectedQuoteRecord?.quoteNumber || nextRevisionPreviewNumber}
               layoutVariant={effectivePdfLayout}
+              timestampOverride={selectedQuoteRecord?.createdAt}
               recordedByOverride={selectedQuoteRecord?.createdBy || session.name}
             />
           </div>
