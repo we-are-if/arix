@@ -3,6 +3,7 @@ import { canWithdrawApproval } from "../../shared/approvalPermissions.js";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import readXlsxFile, { readSheet } from "read-excel-file/browser";
+import QRCode from "qrcode";
 import { Archive, ArrowLeft, Bell, Building2, CalendarDays, Camera, Check, ChevronDown, ChevronLeft, ChevronRight, CircleDollarSign, ClipboardCopy, Download, Eye, FileText, HandCoins, Layers3, ListChecks, Lock, LockOpen, Maximize2, Megaphone, Menu, MessageSquare, Moon, MoreHorizontal, MoreVertical, NotepadText, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Printer, RotateCcw, ScanText, Scissors, Search, Send, Settings2, Share2, Smartphone, Sun, Trash2, Truck, UserRound, X } from "lucide-react";
 import AriXLogo from "../../src/components/AriXLogo";
 import { matchOrderFormItems, mergeFormWarning } from "../../shared/orderFormItems.js";
@@ -9971,6 +9972,18 @@ function PriceListPdfDocumentPages({
     () => computePriceQuoteVerificationCode(quoteNumber, selectedCustomer.id, totalPricedCount),
     [quoteNumber, selectedCustomer.id, totalPricedCount],
   );
+  const verificationUrl = useMemo(
+    () => `https://order.arix.az/api/verify-price-quote?code=${encodeURIComponent(verificationHash)}`,
+    [verificationHash],
+  );
+  const [verificationQr, setVerificationQr] = useState("");
+  useEffect(() => {
+    let active = true;
+    void QRCode.toDataURL(verificationUrl, { width: 128, margin: 1, errorCorrectionLevel: "M", color: { dark: "#172554", light: "#FFFFFF" } })
+      .then((url) => { if (active) setVerificationQr(url); })
+      .catch(() => { if (active) setVerificationQr(""); });
+    return () => { active = false; };
+  }, [verificationUrl]);
   const formattedTimestamp = useMemo(() => {
     const dt = timestampOverride ? new Date(timestampOverride) : new Date();
     const validDt = Number.isNaN(dt.getTime()) ? new Date() : dt;
@@ -10040,6 +10053,7 @@ function PriceListPdfDocumentPages({
                     <div className="plp-ts-grid">
                       <span><small>OLUŞTURULMA ZAMANI</small><b>{formattedTimestamp}</b></span>
                       <span><small>DOĞRULAMA KODU</small><b>{verificationHash}</b></span>
+                      {verificationQr && <span className="plp-verification-qr"><img src={verificationQr} alt="Belge doğrulama QR kodu" /><small>QR İLE DOĞRULA</small></span>}
                     </div>
                   </div>
                 </div>
@@ -10589,6 +10603,7 @@ function CustomersManagementPage({
   const [customerAddressLine1Draft, setCustomerAddressLine1Draft] = useState("");
   const [customerAddressLine2Draft, setCustomerAddressLine2Draft] = useState("");
   const [priceListPdfOpen, setPriceListPdfOpen] = useState(false);
+  const [priceListPreviewZoom, setPriceListPreviewZoom] = useState(1);
   const [priceListPdfLayout, setPriceListPdfLayout] = useState<PriceListLayoutVariant>("classic");
   const [priceListPdfSource, setPriceListPdfSource] = useState<"DEPO" | "ANTREPO_TRANSIT">("DEPO");
   const [priceListPdfCurrency, setPriceListPdfCurrency] = useState<"USD" | "EUR" | "TRY">("USD");
@@ -10606,6 +10621,7 @@ function CustomersManagementPage({
   };
   const [priceListPdfBusy, setPriceListPdfBusy] = useState(false);
   const priceListPdfStageRef = useRef<HTMLDivElement>(null);
+  const priceListPdfViewportRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     void api<SalesRepresentative[]>("/api/orders/sales-representatives")
@@ -11075,6 +11091,21 @@ function CustomersManagementPage({
   const effectivePdfTermsLang = selectedQuoteRecord ? selectedQuoteRecord.termsLanguage : priceListPdfTermsLang;
   const effectivePdfTerms = selectedQuoteRecord ? selectedQuoteRecord.termsText : priceListPdfTerms;
   const effectivePdfLayout: PriceListLayoutVariant = priceListPdfLayout;
+
+  const fitPriceListPreview = useCallback(() => {
+    const viewportWidth = priceListPdfViewportRef.current?.clientWidth ?? 794;
+    setPriceListPreviewZoom(Math.min(1, Math.max(0.35, (viewportWidth - 28) / 794)));
+  }, []);
+
+  useEffect(() => {
+    if (!priceListPdfOpen || !selectedQuoteRecord) return;
+    const frame = window.requestAnimationFrame(fitPriceListPreview);
+    window.addEventListener("resize", fitPriceListPreview);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.removeEventListener("resize", fitPriceListPreview);
+    };
+  }, [priceListPdfOpen, selectedQuoteRecord, fitPriceListPreview]);
 
   const nextRevisionPreviewNumber = useMemo(() => {
     const existingQuotes = selectedCustomer?.priceQuotes ?? [];
@@ -12070,7 +12101,7 @@ function CustomersManagementPage({
                         quoteNumberOverride={selectedQuoteRecord?.quoteNumber || nextRevisionPreviewNumber}
                         layoutVariant={effectivePdfLayout}
                         timestampOverride={selectedQuoteRecord?.createdAt}
-                        recordedByOverride={selectedQuoteRecord?.createdBy || session.name}
+                        recordedByOverride={selectedQuoteRecord?.customerSnapshot?.salesRepresentative || selectedQuoteRecord?.createdBy || customerSalesRepresentativeDraft || session.name}
                       />
                     </div>
                     </>}
@@ -12218,7 +12249,7 @@ function CustomersManagementPage({
             setPriceListPdfOpen(false);
             if (selectedQuoteRecord) setSelectedQuoteId("");
           }}
-          className="price-list-pdf-modal"
+          className={`price-list-pdf-modal ${selectedQuoteRecord ? "price-list-revision-viewer" : ""}`}
         >
           {selectedQuoteRecord ? (
             <div className="price-list-pdf-controls price-list-pdf-readonly-bar">
@@ -12239,6 +12270,15 @@ function CustomersManagementPage({
                 </button>
               </div>
               <div className="price-list-pdf-readonly-actions">
+                <button type="button" className="secondary price-list-zoom-action" onClick={() => setPriceListPreviewZoom((value) => Math.max(0.35, Number((value - 0.1).toFixed(2))))} aria-label="Uzaklaştır">
+                  <span aria-hidden="true">−</span><span className="price-list-zoom-label">Uzaklaştır</span>
+                </button>
+                <button type="button" className="secondary price-list-zoom-action" onClick={() => setPriceListPreviewZoom((value) => Math.min(2, Number((value + 0.1).toFixed(2))))} aria-label="Yakınlaştır">
+                  <span className="price-list-zoom-value">%{Math.round(priceListPreviewZoom * 100)}</span><span className="price-list-zoom-label">Yakınlaştır</span>
+                </button>
+                <button type="button" className="secondary price-list-fit-action" onClick={fitPriceListPreview} aria-label="Ekrana sığdır">
+                  <Maximize2 aria-hidden="true" /><span>Ekrana sığdır</span>
+                </button>
                 {typeof navigator !== "undefined" && Boolean(navigator.share) && (
                   <button type="button" className="secondary" disabled={priceListPdfBusy} onClick={() => void downloadPriceListPdf(selectedQuoteRecord, "share")}>
                     <Share2 aria-hidden="true" /> <span>Paylaş</span>
@@ -12335,8 +12375,9 @@ function CustomersManagementPage({
             </div>
             <textarea rows={3} value={priceListPdfTerms} onChange={(e) => setPriceListPdfTerms(e.target.value)} />
           </div>}
-          <div className="price-list-pdf-preview-scroll">
-            <PriceListPdfDocumentPages
+          <div className="price-list-pdf-preview-scroll" ref={priceListPdfViewportRef}>
+            <div className="price-list-pdf-zoom-layer" style={selectedQuoteRecord ? ({ zoom: priceListPreviewZoom } as React.CSSProperties) : undefined}>
+              <PriceListPdfDocumentPages
               stageRef={priceListPdfStageRef}
               printSettings={printSettings}
               selectedCustomer={selectedCustomer}
@@ -12357,8 +12398,9 @@ function CustomersManagementPage({
               quoteNumberOverride={selectedQuoteRecord?.quoteNumber || nextRevisionPreviewNumber}
               layoutVariant={effectivePdfLayout}
               timestampOverride={selectedQuoteRecord?.createdAt}
-              recordedByOverride={selectedQuoteRecord?.createdBy || session.name}
-            />
+              recordedByOverride={selectedQuoteRecord?.customerSnapshot?.salesRepresentative || selectedQuoteRecord?.createdBy || customerSalesRepresentativeDraft || session.name}
+              />
+            </div>
           </div>
         </Modal>
       )}

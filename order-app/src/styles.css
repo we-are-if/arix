@@ -14257,10 +14257,29 @@ textarea {
 
 .price-list-pdf-page .plp-ts-grid {
   display: grid;
-  grid-template-columns: 1.35fr 1fr;
+  grid-template-columns: 1.35fr 1fr auto;
   gap: 8px;
   border-top: 1px solid #dbe4f3;
   padding-top: 3px;
+}
+
+.price-list-pdf-page .plp-verification-qr {
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+}
+
+.price-list-pdf-page .plp-verification-qr img {
+  display: block;
+  width: 31px;
+  height: 31px;
+  border-radius: 2px;
+  background: #fff;
+}
+
+.price-list-pdf-page .plp-verification-qr small {
+  font-size: 4.4px !important;
+  white-space: nowrap;
 }
 
 .price-list-pdf-page .plp-ts-grid > span {
@@ -14553,6 +14572,10 @@ textarea {
   background: #f8fafc !important;
 }
 
+.price-list-pdf-page.is-corporate-quote .plp-corporate-stamp-panel {
+  background: #ffffff !important;
+}
+
 /* AriX corporate price catalogue: compact, factual and free of invented colour swatches. */
 .price-list-pdf-page.is-corporate-quote {
   --arix-ink: #172554;
@@ -14566,8 +14589,48 @@ textarea {
   gap: 1.4mm;
   flex: 0 0 auto;
   min-height: 0;
-  margin: 3mm 0 4mm;
+  margin: 3mm 7mm 4mm;
   align-items: start;
+}
+
+.price-list-pdf-zoom-layer {
+  width: max-content;
+  min-width: 100%;
+  margin: 0 auto;
+  transform-origin: top center;
+}
+
+.price-list-revision-viewer.modal {
+  width: min(1480px, calc(100vw - 24px)) !important;
+  max-width: none !important;
+  height: calc(100dvh - 24px) !important;
+  max-height: none !important;
+}
+
+.price-list-revision-viewer .modal-body {
+  display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 10px;
+}
+
+.price-list-revision-viewer .price-list-pdf-readonly-bar {
+  flex: 0 0 auto;
+  margin-bottom: 8px;
+}
+
+.price-list-revision-viewer .price-list-pdf-preview-scroll {
+  min-height: 0;
+  max-height: none;
+  flex: 1 1 auto;
+  border-radius: 9px;
+}
+
+.price-list-zoom-action .price-list-zoom-value {
+  min-width: 42px;
+  font-variant-numeric: tabular-nums;
 }
 
 .plp-corporate-col {
@@ -14626,7 +14689,7 @@ textarea {
 
 .plp-corporate-compact-row {
   display: grid;
-  grid-template-columns: 4.5mm minmax(0, 1fr) 13.5mm;
+  grid-template-columns: 2.8mm minmax(0, 1fr) 13.5mm;
   align-items: center;
   gap: 1mm;
   min-height: 4.45mm;
@@ -14647,7 +14710,7 @@ textarea {
 .plp-corporate-product {
   display: flex;
   align-items: center;
-  gap: .65mm;
+  gap: 1mm;
   min-width: 0;
 }
 
@@ -14737,6 +14800,33 @@ textarea {
   .price-list-pdf-preview-scroll {
     padding: 8px;
     max-height: 56vh;
+  }
+  .price-list-revision-viewer.modal {
+    width: 100% !important;
+    height: 100dvh !important;
+  }
+  .price-list-revision-viewer .modal-body {
+    overflow: hidden;
+    padding: 6px;
+  }
+  .price-list-revision-viewer .price-list-pdf-preview-scroll {
+    max-height: none;
+    padding: 6px;
+  }
+  .price-list-revision-viewer .price-list-pdf-readonly-bar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .price-list-revision-viewer .price-list-pdf-readonly-actions {
+    width: 100%;
+    justify-content: flex-end;
+    overflow-x: auto;
+  }
+  .price-list-revision-viewer .price-list-pdf-readonly-actions > button {
+    flex: 0 0 38px;
+  }
+  .price-list-revision-viewer .price-list-zoom-label,
+  .price-list-revision-viewer .price-list-fit-action span {
+    display: none;
   }
 }
 

@@ -2916,6 +2916,41 @@ function escapeEmailHtml(value) {
   return String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch] || ch));
 }
 
+function priceQuoteVerificationCode(quoteNumber, customerId, pricedCount) {
+  const seed = `${quoteNumber}:${customerId}:${pricedCount}`;
+  let hash = 2166136261;
+  for (let i = 0; i < seed.length; i += 1) {
+    hash ^= seed.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const hex = (hash >>> 0).toString(16).toUpperCase().padStart(8, "0");
+  return `ARX-${hex.slice(0, 4)}-${hex.slice(4, 8)}`;
+}
+
+async function verifyPublicPriceQuote(req, res, url) {
+  if (req.method !== "GET") return send(res, 405, { error: "Yalnız görüntüleme desteklenir." });
+  const requestedCode = String(url.searchParams.get("code") || "").trim().toUpperCase();
+  const db = await readDb();
+  let match = null;
+  for (const customer of db.orderCustomers || []) {
+    for (const quote of customer.priceQuotes || []) {
+      const code = priceQuoteVerificationCode(quote.quoteNumber, customer.id, Number(quote.pricedCount) || Object.keys(quote.prices || {}).length);
+      if (code === requestedCode) {
+        match = { customer, quote, code };
+        break;
+      }
+    }
+    if (match) break;
+  }
+  const ok = Boolean(match);
+  const quote = match?.quote;
+  const customer = match?.customer;
+  const title = ok ? "Belge doğrulandı" : "Belge doğrulanamadı";
+  const html = `<!doctype html><html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · AriX</title><style>*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:20px;background:#f4f7fb;color:#172033;font-family:Inter,Segoe UI,Arial,sans-serif}.card{width:min(560px,100%);padding:28px;border:1px solid #dce3ee;border-radius:20px;background:#fff;box-shadow:0 24px 70px rgba(15,23,42,.12)}.brand{display:flex;align-items:center;gap:10px;color:#4f46e5;font-weight:900}.mark{display:grid;width:38px;height:38px;place-items:center;border-radius:12px;background:linear-gradient(135deg,#34d399,#4f46e5);color:#fff}.state{margin:24px 0 18px;padding:16px;border-radius:14px;background:${ok ? "#ecfdf5" : "#fff1f2"};color:${ok ? "#047857" : "#be123c"}}h1{margin:0 0 5px;font-size:22px}.state p{margin:0;font-size:13px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}.item{padding:11px;border:1px solid #e6eaf1;border-radius:11px}.item small{display:block;margin-bottom:4px;color:#64748b;font-size:10px;font-weight:800}.item b{font-size:13px;overflow-wrap:anywhere}.foot{margin-top:18px;color:#64748b;font-size:11px;text-align:center}@media(max-width:520px){.card{padding:20px}.grid{grid-template-columns:1fr}}</style></head><body><main class="card"><div class="brand"><span class="mark">AX</span><span>AriX Sipariş sistemi</span></div><section class="state"><h1>${title}</h1><p>${ok ? "Bu kayıt AriX sistemindeki özgün fiyat teklifi kaydıyla eşleşiyor." : "Bu doğrulama koduyla eşleşen kayıt bulunamadı. Belge değiştirilmiş veya kayıt dışı olabilir."}</p></section>${ok ? `<div class="grid"><div class="item"><small>TEKLİF NO</small><b>${escapeEmailHtml(quote.quoteNumber)}</b></div><div class="item"><small>DOĞRULAMA KODU</small><b>${escapeEmailHtml(match.code)}</b></div><div class="item"><small>MÜŞTERİ</small><b>${escapeEmailHtml(quote.customerSnapshot?.name || customer.name)}</b></div><div class="item"><small>REVİZYON</small><b>Rev.${String(quote.revision || 0).padStart(2, "0")}</b></div><div class="item"><small>KAYIT TARİHİ</small><b>${escapeEmailHtml(new Date(quote.createdAt).toLocaleString("tr-TR"))}</b></div><div class="item"><small>ÜRÜN SAYISI</small><b>${escapeEmailHtml(quote.pricedCount)} fiyatlı ürün</b></div></div>` : ""}<div class="foot">Salt okunur doğrulama · Fiyatlar ve iletişim bilgileri güvenlik nedeniyle gösterilmez.</div></main></body></html>`;
+  res.writeHead(ok ? 200 : 404, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
+  return res.end(html);
+}
+
 function formatFooterNoteHtml(note) {
   return escapeEmailHtml(note).replace(
     /info@arix\.az/g,
@@ -13793,6 +13828,7 @@ async function handleApiRequest(req, res) {
 
     if (parts[0] !== "api") return notFound(res);
     if (parts[1] === "health") return send(res, 200, { ok: true, service: "arix-api", storage: stateStore.status(), time: new Date().toISOString() });
+    if (parts[1] === "verify-price-quote") return await verifyPublicPriceQuote(req, res, url);
     if (parts[1] === "archive-sync") return await handleArchiveSync(req, res, parts.slice(2));
     if (parts[1] === "auth") return await handleAuth(req, res, parts.slice(1));
     if (parts[1] === "daily-auth") return await handleDailyAuth(req, res, parts.slice(2));
