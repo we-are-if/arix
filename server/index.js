@@ -3291,6 +3291,7 @@ const PERMISSION_CATALOG = [
   { key: "money.manage", group: "money", action: "manage" },
   { key: "counterparties.view", group: "counterparties", action: "view" },
   { key: "counterparties.manage", group: "counterparties", action: "manage" },
+  { key: "counterparties.delete_price_quote", group: "counterparties", action: "delete_price_quote" },
   { key: "company.view", group: "company", action: "view" },
   { key: "company.manage", group: "company", action: "manage" },
   { key: "employees.manage", group: "employees", action: "manage" },
@@ -3730,6 +3731,17 @@ async function confirmDailyPasswordReset(token, password, companyId = "") {
 
 function createSixDigitCode() {
   return String(100000 + (randomBytes(4).readUInt32BE(0) % 900000));
+}
+
+function normalizeVerificationCode(value) {
+  const digitMap = {
+    "۰": "0", "۱": "1", "۲": "2", "۳": "3", "۴": "4", "۵": "5", "۶": "6", "۷": "7", "۸": "8", "۹": "9",
+    "٠": "0", "١": "1", "٢": "2", "٣": "3", "٤": "4", "٥": "5", "٦": "6", "٧": "7", "٨": "8", "٩": "9",
+  };
+  return String(value ?? "")
+    .replace(/[۰-۹٠-٩]/g, (digit) => digitMap[digit] || "")
+    .replace(/\D/g, "")
+    .slice(0, 6);
 }
 
 function pruneOrderPasswordResetTokens(db, now = Date.now()) {
@@ -4408,7 +4420,12 @@ async function handleAuth(req, res, parts) {
     const now = Date.now();
     pruneEmailVerificationCodes(db, now);
     const code = createSixDigitCode();
-    db.emailVerificationCodes = (db.emailVerificationCodes || []).filter((item) => String(item.userId) !== String(user.id));
+    const priorUserCodes = (db.emailVerificationCodes || [])
+      .filter((item) => String(item.userId) === String(user.id) && String(item.email || "").toLocaleLowerCase("en-US") === email)
+      .slice(-2);
+    db.emailVerificationCodes = (db.emailVerificationCodes || [])
+      .filter((item) => String(item.userId) !== String(user.id));
+    db.emailVerificationCodes.push(...priorUserCodes);
     db.emailVerificationCodes.push({
       id: randomUUID(),
       userId: user.id,
@@ -4437,8 +4454,8 @@ async function handleAuth(req, res, parts) {
     const wasIncomplete = Boolean(!user.emailVerified || user.onboardingRequired || user.passwordChangeRequired || !user.passwordHash);
     const body = await parseBody(req);
     const email = String(body.email ?? user.email ?? "").trim().toLocaleLowerCase("en-US");
-    const code = String(body.code ?? "").trim();
-    if (!code || code.length < 4) return send(res, 400, { error: "6 haneli doğrulama kodunu girin." });
+    const code = normalizeVerificationCode(body.code);
+    if (code.length !== 6) return send(res, 400, { error: "6 haneli doğrulama kodunu girin." });
     const now = Date.now();
     pruneEmailVerificationCodes(db, now);
     const codeHash = dailyPasswordResetTokenHash(code);
@@ -4484,7 +4501,7 @@ async function handleAuth(req, res, parts) {
     const phone = String(body.phone ?? user.phone ?? "").trim();
     const currentPassword = String(body.currentPassword ?? "");
     const newPassword = String(body.newPassword ?? "");
-    const verificationCode = String(body.verificationCode ?? "").trim();
+    const verificationCode = normalizeVerificationCode(body.verificationCode);
 
     if (name.length < 2) return send(res, 400, { error: "Ad ve soyad en az 2 karakter olmalıdır." });
     if (requestedUsername.length < 2) return send(res, 400, { error: "Kullanıcı adı en az 2 karakter olmalıdır (yalnızca harf, rakam, nokta veya alt çizgi)." });
@@ -7239,6 +7256,24 @@ async function handleOrderBoard(req, res, url, parts) {
     customer.updatedAt = record.createdAt;
     await writeDb(db);
     return send(res, 201, { data: { quote: record, customer } });
+  }
+
+  if (req.method === "DELETE" && parts[1] === "customers" && parts[2] && parts[3] === "price-quotes" && parts[4]) {
+    if (workflowRole !== "owner" && !hasPermission(req.authUser, "counterparties.delete_price_quote")) {
+      return send(res, 403, { error: "Kayıtlı fiyat tekliflerini silme yetkiniz yok." });
+    }
+    const customer = db.orderCustomers.find((item) => String(item.id) === String(parts[2]));
+    if (!customer) return notFound(res);
+    const quoteId = String(parts[4]);
+    const existingQuotes = Array.isArray(customer.priceQuotes) ? customer.priceQuotes : [];
+    const quote = existingQuotes.find((item) => String(item.id) === quoteId);
+    if (!quote) return notFound(res);
+    customer.priceQuotes = existingQuotes.filter((item) => String(item.id) !== quoteId);
+    customer.updatedAt = new Date().toISOString();
+    await writeDb(db);
+    const cachedPdfPath = publicPriceQuotePdfPath(quote);
+    if (cachedPdfPath) await unlink(cachedPdfPath).catch(() => {});
+    return send(res, 200, { data: { deletedId: quoteId, customer } });
   }
 
   if (req.method === "POST" && parts[1] === "customers" && parts[2] === "price-quote-pdf") {
@@ -13971,9 +14006,11 @@ async function handleApiRequest(req, res) {
       else if (resource === "catalog") required = ["products.manage"];
       else if (resource === "customers") {
         const customerAction = String(parts[3] || "");
-        required = req.method === "DELETE" || customerAction === "import"
-          ? ["counterparties.manage"]
-          : ["counterparties.manage", "orders.create", "order_forms.edit"];
+        required = req.method === "DELETE" && customerAction === "price-quotes"
+          ? ["counterparties.delete_price_quote"]
+          : req.method === "DELETE" || customerAction === "import"
+            ? ["counterparties.manage"]
+            : ["counterparties.manage", "orders.create", "order_forms.edit"];
       }
       else if (resource === "aliases") required = ["company.manage"];
       else if (resource === "day") required = ["orders.days.manage"];

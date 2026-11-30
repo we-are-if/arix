@@ -11540,6 +11540,29 @@ function CustomersManagementPage({
   }, [selectedCustomer, orders, approvalOrders]);
 
   const canEditCustomers = workflowRole(session.role) === "owner" || Boolean(session.permissions?.includes("counterparties.manage")) || Boolean(session.permissions?.includes("orders.create"));
+  const canDeletePriceQuotes = workflowRole(session.role) === "owner" || Boolean(session.permissions?.includes("counterparties.delete_price_quote"));
+
+  const deleteSavedPriceQuote = async (quote: CustomerPriceQuoteRecord) => {
+    if (!selectedCustomer || !canDeletePriceQuotes || busy) return;
+    if (!window.confirm(`${quote.quoteNumber} kayıtlı teklifi kalıcı olarak silinsin mi? Bu işlem geri alınamaz.`)) return;
+    setBusy(true);
+    setError("");
+    setSuccess("");
+    try {
+      await api(`/api/orders/customers/${encodeURIComponent(selectedCustomer.id)}/price-quotes/${encodeURIComponent(quote.id)}`, { method: "DELETE" });
+      if (selectedQuoteId === quote.id) {
+        setPriceListPdfOpen(false);
+        setSelectedQuoteId("");
+      }
+      setRevisionSourceQuoteId((current) => current === quote.id ? "" : current);
+      setSuccess(`${quote.quoteNumber} silindi.`);
+      await onReload();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Kayıtlı teklif silinemedi.");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <section className={`customers-page-workspace ${mobileDetailOpen ? "is-mobile-detail-open" : ""}`}>
@@ -12134,6 +12157,10 @@ function CustomersManagementPage({
                         <small>{selectedCustomer.priceQuotes?.length ?? 0} kayıtlı versiyon</small>
                       </div>
                     </div>
+                    <div className={`quote-delete-permission-note ${canDeletePriceQuotes ? "is-allowed" : "is-limited"}`}>
+                      {canDeletePriceQuotes ? <Trash2 size={12} aria-hidden="true" /> : <Lock size={12} aria-hidden="true" />}
+                      <span>{canDeletePriceQuotes ? "Teklif silme yetkiniz açık" : "Silme işlemi özel yetki gerektirir"}</span>
+                    </div>
 
                     <div className="customers-quotes-list">
                       {(selectedCustomer.priceQuotes ?? []).map((qItem, idx) => {
@@ -12142,16 +12169,16 @@ function CustomersManagementPage({
                         const changeCount = qItem.changes?.length ?? 0;
                         const langLabel = PRICE_LIST_TERMS_LANGUAGES.find((l) => l.code === qItem.termsLanguage)?.label ?? "Türkçe";
                         return (
-                          <button
-                            type="button"
-                            key={qItem.id}
-                            className={`customer-quote-rev-card ${isActive ? "active" : ""}`}
-                            onClick={() => {
-                              setSelectedQuoteId(qItem.id);
-                              setPriceListPdfLayout(qItem.layoutVariant || "classic");
-                              setPriceListPdfOpen(true);
-                            }}
-                          >
+                          <div className="customer-quote-rev-card-shell" key={qItem.id}>
+                            <button
+                              type="button"
+                              className={`customer-quote-rev-card ${isActive ? "active" : ""}`}
+                              onClick={() => {
+                                setSelectedQuoteId(qItem.id);
+                                setPriceListPdfLayout(qItem.layoutVariant || "classic");
+                                setPriceListPdfOpen(true);
+                              }}
+                            >
                             <div className="customer-quote-rev-top">
                               <b>{qItem.quoteNumber}</b>
                               <span className={`quote-rev-badge ${isLatestSent ? "is-latest" : "is-archived"}`}>
@@ -12173,7 +12200,20 @@ function CustomersManagementPage({
                               )}
                             </div>
                             {qItem.note && <p className="customer-quote-rev-note">{qItem.note}</p>}
-                          </button>
+                            </button>
+                            {canDeletePriceQuotes && (
+                              <button
+                                type="button"
+                                className="customer-quote-delete-btn"
+                                disabled={busy}
+                                onClick={() => void deleteSavedPriceQuote(qItem)}
+                                aria-label={`${qItem.quoteNumber} teklifini sil`}
+                                title="Kayıtlı teklifi sil"
+                              >
+                                <Trash2 size={14} aria-hidden="true" />
+                              </button>
+                            )}
+                          </div>
                         );
                       })}
                     </div>
@@ -13231,6 +13271,7 @@ function SettingsModal({
     "money.manage": "Finansı yönet",
     "counterparties.view": "Müşterileri gör",
     "counterparties.manage": "Müşteri ve fiyatları yönet",
+    "counterparties.delete_price_quote": "Kayıtlı fiyat tekliflerini sil",
     "company.view": "Şirket ayarlarını gör",
     "company.manage": "Şirket ayarlarını yönet",
     "employees.manage": "Kullanıcı ve yetkileri yönet",

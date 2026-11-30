@@ -15291,6 +15291,27 @@ button.new-price-quote-choice-card:hover {
   color: #64748b;
 }
 
+.quote-delete-permission-note {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 5px;
+  padding: 4px 7px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 750;
+}
+
+.quote-delete-permission-note.is-allowed {
+  color: #047857;
+  background: #ecfdf5;
+}
+
+.quote-delete-permission-note.is-limited {
+  color: #64748b;
+  background: #f1f5f9;
+}
+
 .customers-quotes-list {
   display: flex;
   flex-direction: column;
@@ -15312,6 +15333,36 @@ button.new-price-quote-choice-card:hover {
   gap: 5px;
   cursor: pointer;
   transition: all 0.14s ease;
+}
+
+.customer-quote-rev-card-shell {
+  position: relative;
+}
+
+.customer-quote-rev-card-shell .customer-quote-rev-card {
+  padding-right: 38px !important;
+}
+
+.customer-quote-delete-btn {
+  position: absolute;
+  z-index: 2;
+  top: 8px;
+  right: 8px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid #fecaca;
+  border-radius: 8px;
+  color: #dc2626;
+  background: #fff7f7;
+  cursor: pointer;
+}
+
+.customer-quote-delete-btn:hover {
+  color: #fff;
+  background: #dc2626;
 }
 
 .customer-quote-rev-card:hover {
