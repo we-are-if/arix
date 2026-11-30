@@ -10720,8 +10720,12 @@ function CustomersManagementPage({
   const [repFilter, setRepFilter] = useState("");
   const [selectedCustomerId, setSelectedCustomerId] = useState("");
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
-  const [detailSubTab, setDetailSubTab] = useState<"prices" | "quotes" | "info" | "history">("prices");
+  const [detailSubTab, setDetailSubTab] = useState<"prices" | "quotes" | "info" | "history">("quotes");
   const [selectedQuoteId, setSelectedQuoteId] = useState("");
+  const [newQuoteChoiceOpen, setNewQuoteChoiceOpen] = useState(false);
+  const [quoteActionsOpen, setQuoteActionsOpen] = useState(false);
+  const [revisionSourceQuoteId, setRevisionSourceQuoteId] = useState("");
+  const [quoteEditorOpen, setQuoteEditorOpen] = useState(false);
   const [quoteNoteDraft, setQuoteNoteDraft] = useState("");
   const [productSearch, setProductSearch] = useState("");
   const [activePriceCategory, setActivePriceCategory] = useState("all");
@@ -10846,6 +10850,10 @@ function CustomersManagementPage({
 
   useEffect(() => {
     if (!selectedCustomer) return;
+    setNewQuoteChoiceOpen(false);
+    setQuoteActionsOpen(false);
+    setRevisionSourceQuoteId("");
+    setQuoteEditorOpen(false);
     setProductSearch("");
     setActivePriceCategory("all");
     setShowOnlyPricedProducts(false);
@@ -11301,6 +11309,46 @@ function CustomersManagementPage({
   }, [selectedCustomer, selectedQuoteId]);
   const showLegacyQuoteWorkspace = selectedQuoteId === "__legacy_workspace__";
 
+  const startBlankPriceQuote = () => {
+    if (!selectedCustomer) return;
+    if (customerPriceTargetList === "ANTREPO_TRANSIT") setCustomerAntrepoPriceDraft({});
+    else setCustomerPriceDraft({});
+    setSelectedQuoteId("");
+    setRevisionSourceQuoteId("");
+    setQuoteNoteDraft("");
+    setPriceListPdfSource(customerPriceTargetList);
+    setPriceListPdfDate(new Date().toISOString().slice(0, 10));
+    setNewQuoteChoiceOpen(false);
+    setQuoteActionsOpen(false);
+    setQuoteEditorOpen(true);
+    setDetailSubTab("quotes");
+    setSuccess("Sıfırdan boş teklif taslağı açıldı. Ürün fiyatlarını girip ‘Teklife geç’ düğmesini kullanın.");
+  };
+
+  const startPriceQuoteFromSaved = () => {
+    if (!selectedCustomer || !revisionSourceQuoteId) return;
+    const sourceQuote = (selectedCustomer.priceQuotes ?? []).find((item) => item.id === revisionSourceQuoteId);
+    if (!sourceQuote) return;
+    const copiedPrices = Object.fromEntries(Object.entries(sourceQuote.prices ?? {}).map(([code, price]) => [code, String(price)]));
+    if (sourceQuote.priceSource === "ANTREPO_TRANSIT") setCustomerAntrepoPriceDraft(copiedPrices);
+    else setCustomerPriceDraft(copiedPrices);
+    setCustomerPriceTargetList(sourceQuote.priceSource);
+    setPriceListPdfSource(sourceQuote.priceSource);
+    setPriceListPdfCurrency(sourceQuote.currency);
+    setPriceListPdfTermsLang(sourceQuote.termsLanguage);
+    setPriceListPdfTermsByLang((current) => ({ ...current, [sourceQuote.termsLanguage]: sourceQuote.termsText }));
+    setPriceListPdfLayout(sourceQuote.layoutVariant || "classic");
+    setPriceListPdfIncludeStamp(sourceQuote.includeStamp !== false);
+    setPriceListPdfDate(new Date().toISOString().slice(0, 10));
+    setQuoteNoteDraft(`${sourceQuote.quoteNumber} üzerinden yeni revizyon`);
+    setSelectedQuoteId("");
+    setNewQuoteChoiceOpen(false);
+    setQuoteActionsOpen(false);
+    setQuoteEditorOpen(true);
+    setDetailSubTab("quotes");
+    setSuccess(`${sourceQuote.quoteNumber} yeni teklif taslağına kopyalandı. Eski kayıt değiştirilmedi.`);
+  };
+
   const effectivePdfSource = selectedQuoteRecord ? selectedQuoteRecord.priceSource : priceListPdfSource;
   const effectivePdfCurrency = selectedQuoteRecord ? selectedQuoteRecord.currency : priceListPdfCurrency;
   const effectivePdfDate = selectedQuoteRecord ? selectedQuoteRecord.date : priceListPdfDate;
@@ -11659,10 +11707,10 @@ function CustomersManagementPage({
         </div>
       </aside>
 
-      <div className={`customers-page-main ${detailSubTab === "prices" ? "is-price-editor" : ""}`}>
+      <div className={`customers-page-main ${quoteEditorOpen ? "is-price-editor" : ""}`}>
         {selectedCustomer ? (
           <>
-            <header className={`customers-main-header ${detailSubTab === "prices" ? "is-price-tab" : ""}`}>
+            <header className={`customers-main-header ${quoteEditorOpen ? "is-price-tab" : ""}`}>
               <div className="customers-main-header-left">
                 <div className="customers-main-identity">
                   <div className="customers-main-title-row">
@@ -11695,31 +11743,6 @@ function CustomersManagementPage({
                   </p>
                 </div>
               </div>
-              <div className="customers-main-header-actions">
-                <button
-                  type="button"
-                  className="secondary customers-pdf-quote-btn"
-                  disabled={busy}
-                  onClick={() => {
-                    setSelectedQuoteId("");
-                    setPriceListPdfOpen(true);
-                  }}
-                >
-                  <FileText size={16} aria-hidden="true" />
-                  <span>AriX Fiyat Teklifi PDF</span>
-                </button>
-                {canEditCustomers && (
-                  <button
-                    type="button"
-                    className="primary customers-save-btn"
-                    disabled={busy}
-                    onClick={() => void saveCustomerPrices()}
-                  >
-                    <Check size={16} aria-hidden="true" />
-                    <span>{busy ? "Kaydediliyor…" : "Fiyat taslağını kaydet"}</span>
-                  </button>
-                )}
-              </div>
             </header>
 
             {error && <div className="customers-alert is-error">{error}</div>}
@@ -11729,21 +11752,12 @@ function CustomersManagementPage({
               <button
                 type="button"
                 role="tab"
-                aria-selected={detailSubTab === "prices"}
-                className={detailSubTab === "prices" ? "active" : ""}
-                onClick={() => setDetailSubTab("prices")}
-              >
-                <CircleDollarSign size={15} aria-hidden="true" />
-                <span>Fiyat Listesi ({pricedProductCount})</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
                 aria-selected={detailSubTab === "quotes"}
                 className={detailSubTab === "quotes" ? "active" : ""}
                 onClick={() => {
                   setDetailSubTab("quotes");
                   setSelectedQuoteId("");
+                  setQuoteEditorOpen(false);
                 }}
               >
                 <FileText size={15} aria-hidden="true" />
@@ -11771,8 +11785,42 @@ function CustomersManagementPage({
               </button>
             </div>
 
-            {detailSubTab === "prices" && (
+            {detailSubTab === "quotes" && quoteEditorOpen && (
               <div className="customers-prices-workspace">
+                <div className="customer-quote-editor-heading">
+                  <div>
+                    <small>YENİ TEKLİF</small>
+                    <b>Teklif fiyatlarını düzenle</b>
+                    <span>Bu çalışma müşteri fiyat listesinden bağımsızdır; teklif kaydedilene kadar geçmişe eklenmez.</span>
+                  </div>
+                  <div className="customer-quote-editor-heading-actions">
+                    <button
+                      type="button"
+                      className="secondary compact-btn"
+                      onClick={() => {
+                        setCustomerPriceDraft(Object.fromEntries(Object.entries(selectedCustomer.priceLists?.DEPO ?? selectedCustomer.prices ?? {}).map(([code, price]) => [code, String(price)])));
+                        setCustomerAntrepoPriceDraft(Object.fromEntries(Object.entries(selectedCustomer.priceLists?.ANTREPO_TRANSIT ?? {}).map(([code, price]) => [code, String(price)])));
+                        setQuoteEditorOpen(false);
+                      }}
+                    >
+                      <X size={15} aria-hidden="true" />
+                      <span>Vazgeç</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="primary compact-btn"
+                      disabled={pricedProductCount === 0}
+                      onClick={() => {
+                        setSelectedQuoteId("");
+                        setQuoteEditorOpen(false);
+                        setPriceListPdfOpen(true);
+                      }}
+                    >
+                      <FileText size={15} aria-hidden="true" />
+                      <span>Teklife geç</span>
+                    </button>
+                  </div>
+                </div>
                 <div className="customers-mobile-price-hero">
                   <div>
                     <small>FİYAT GİRİŞİ</small>
@@ -11799,7 +11847,8 @@ function CustomersManagementPage({
                     className="primary"
                     onClick={() => {
                       setSelectedQuoteId("");
-                      setDetailSubTab("quotes");
+                      setQuoteEditorOpen(false);
+                      setPriceListPdfOpen(true);
                     }}
                   >
                     <FileText size={15} aria-hidden="true" />
@@ -12075,7 +12124,7 @@ function CustomersManagementPage({
               </div>
             )}
 
-            {detailSubTab === "quotes" && (
+            {detailSubTab === "quotes" && !quoteEditorOpen && (
               <div className="customers-quotes-workspace">
                 <div className="customers-quotes-layout">
                   <aside className="customers-quotes-sidebar">
@@ -12084,35 +12133,9 @@ function CustomersManagementPage({
                         <b>Kayıtlı Teklif & Revizyonlar</b>
                         <small>{selectedCustomer.priceQuotes?.length ?? 0} kayıtlı versiyon</small>
                       </div>
-                      <button
-                        type="button"
-                        className={`secondary compact-btn ${!selectedQuoteId ? "active" : ""}`}
-                        onClick={() => {
-                          setSelectedQuoteId("");
-                          setPriceListPdfOpen(true);
-                        }}
-                      >
-                        <Plus size={14} aria-hidden="true" />
-                        <span>Güncel Teklif</span>
-                      </button>
                     </div>
 
                     <div className="customers-quotes-list">
-                      <button
-                        type="button"
-                        className={`customer-quote-rev-card is-live ${!selectedQuoteId ? "active" : ""}`}
-                        onClick={() => {
-                          setSelectedQuoteId("");
-                          setPriceListPdfOpen(true);
-                        }}
-                      >
-                        <div className="customer-quote-rev-top">
-                          <b>{nextRevisionPreviewNumber}</b>
-                          <span className="quote-rev-badge is-live">Güncel Taslak</span>
-                        </div>
-                        <small>{pricedProductCount} fiyatlı ürün · Fiyatı olmayanlar gizli</small>
-                      </button>
-
                       {(selectedCustomer.priceQuotes ?? []).map((qItem, idx) => {
                         const isActive = selectedQuoteId === qItem.id;
                         const isLatestSent = idx === 0;
@@ -12157,24 +12180,39 @@ function CustomersManagementPage({
                   </aside>
 
                   <div className="customers-quotes-main">
-                    <div className="customer-quotes-compact-hub">
-                      <div className="customer-quotes-compact-icon"><FileText size={22} aria-hidden="true" /></div>
-                      <div>
-                        <b>Fiyat teklifi hazırla</b>
-                        <span>Belge görünümü, para birimi ve koşulları teklif penceresinde seçin.</span>
-                      </div>
-                      <button
-                        type="button"
-                        className="primary"
-                        onClick={() => {
-                          setSelectedQuoteId("");
-                          setPriceListPdfOpen(true);
-                        }}
-                      >
+                    <div className="customer-quotes-actionbar">
+                      <button type="button" className="primary" onClick={() => setNewQuoteChoiceOpen(true)}>
                         <Plus size={16} aria-hidden="true" />
-                        Yeni teklif
+                        <span>Yeni teklif</span>
                       </button>
+                      <div className="customer-quotes-more-wrap">
+                        <button type="button" className="secondary" onClick={() => setQuoteActionsOpen((current) => !current)} aria-expanded={quoteActionsOpen}>
+                          <MoreHorizontal size={17} aria-hidden="true" />
+                          <span>Diğer işlemler</span>
+                          <ChevronDown size={14} aria-hidden="true" />
+                        </button>
+                        {quoteActionsOpen && (
+                          <div className="customer-quotes-more-menu">
+                            <button type="button" onClick={() => { setQuoteActionsOpen(false); setNewQuoteChoiceOpen(true); }}>
+                              <Plus size={15} aria-hidden="true" />
+                              <span><b>Yeni teklif oluştur</b><small>Sıfırdan veya eski tekliften başla</small></span>
+                            </button>
+                            {canEditCustomers && (
+                              <button type="button" disabled={busy || draftChangeCount === 0} onClick={() => { setQuoteActionsOpen(false); void saveCustomerPrices(); }}>
+                                <Check size={15} aria-hidden="true" />
+                                <span><b>Çalışma taslağını kaydet</b><small>{draftChangeCount ? `${draftChangeCount} fiyat değişikliği` : "Kaydedilmemiş değişiklik yok"}</small></span>
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     </div>
+                    {!selectedCustomer.priceQuotes?.length && (
+                      <div className="customer-quotes-empty-hint">
+                        <FileText size={23} aria-hidden="true" />
+                        <div><b>Henüz kayıtlı teklif yok</b><span>“Yeni teklif” ile sıfırdan başlayın veya daha sonra bir revizyonu temel alın.</span></div>
+                      </div>
+                    )}
                     {showLegacyQuoteWorkspace && <>
                     {selectedQuoteRecord ? (
                       <div className="customer-quote-snapshot-banner">
@@ -12513,6 +12551,41 @@ function CustomersManagementPage({
           </div>
         )}
       </div>
+
+      {newQuoteChoiceOpen && selectedCustomer && (
+        <Modal
+          title="Yeni teklif"
+          subtitle="Nasıl başlamak istediğinizi seçin. Eski teklifler değiştirilmeyecek."
+          onClose={() => setNewQuoteChoiceOpen(false)}
+          className="new-price-quote-choice-modal"
+        >
+          <div className="new-price-quote-choice-grid">
+            <button type="button" className="new-price-quote-choice-card is-primary" onClick={startBlankPriceQuote}>
+              <span className="new-price-quote-choice-icon"><Plus size={22} aria-hidden="true" /></span>
+              <span><b>Sıfırdan başla</b><small>Boş ürün ve fiyat çalışma alanı açılır.</small></span>
+              <ChevronRight size={18} aria-hidden="true" />
+            </button>
+            <div className="new-price-quote-choice-card is-revision">
+              <span className="new-price-quote-choice-icon"><RotateCcw size={22} aria-hidden="true" /></span>
+              <span><b>Var olan teklif üzerinden devam et</b><small>Seçilen teklif kopyalanır; eski kayıt korunur.</small></span>
+              <label>
+                <span>Kaynak teklif</span>
+                <select value={revisionSourceQuoteId} onChange={(event) => setRevisionSourceQuoteId(event.target.value)}>
+                  <option value="">Teklif seçin</option>
+                  {(selectedCustomer.priceQuotes ?? []).map((item) => (
+                    <option key={item.id} value={item.id}>{item.quoteNumber} · {new Date(item.createdAt).toLocaleDateString("tr-TR")}</option>
+                  ))}
+                </select>
+              </label>
+              <button type="button" className="secondary" disabled={!revisionSourceQuoteId} onClick={startPriceQuoteFromSaved}>
+                <RotateCcw size={15} aria-hidden="true" />
+                <span>Kopyalayıp devam et</span>
+              </button>
+              {!selectedCustomer.priceQuotes?.length && <em>Bu müşteride henüz kullanılabilecek kayıtlı teklif yok.</em>}
+            </div>
+          </div>
+        </Modal>
+      )}
 
       {priceListPdfOpen && selectedCustomer && (
         <Modal
