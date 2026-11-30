@@ -14383,15 +14383,16 @@ textarea {
 .price-list-pdf-page .plp-ts-grid {
   position: relative;
   display: grid;
-  grid-template-columns: 1.35fr 1fr auto;
+  grid-template-columns: 1.35fr 1fr;
   gap: 8px;
+  padding-right: 48px;
   padding-top: 5px;
 }
 
 .price-list-pdf-page .plp-ts-grid::before {
   position: absolute;
   top: 0;
-  right: calc(31px + 8px);
+  right: 48px;
   left: 0;
   height: 1px;
   background: #dbe4f3;
@@ -14399,17 +14400,21 @@ textarea {
 }
 
 .price-list-pdf-page .plp-verification-qr {
+  position: absolute;
+  top: -18px;
+  right: 0;
+  display: flex;
+  width: 42px;
   align-items: center;
-  align-self: start;
   justify-content: center;
   gap: 1px;
-  margin-top: -2px;
+  margin: 0;
 }
 
 .price-list-pdf-page .plp-verification-qr img {
   display: block;
-  width: 31px;
-  height: 31px;
+  width: 38px;
+  height: 38px;
   border-radius: 2px;
   background: #fff;
 }
