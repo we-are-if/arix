@@ -9703,6 +9703,16 @@ function categorizeCustomerProduct(rawCode: string, rawName: string): { col: 0 |
 type PriceListTermsLanguage = "tr" | "en" | "az" | "ru";
 type PriceListLayoutVariant = "classic" | "corporate";
 
+const EXPORT_PRICE_LIST_TERMS_EN =
+  "• All matt colors have a thickness of 0.35 mm.\n" +
+  "• All glossy colors have a thickness of 0.40 mm.\n" +
+  "• All super matt colors have a thickness of 0.35 mm.\n" +
+  "• All prices are calculated per square meter.\n" +
+  "• All prices are EXW. Goods will be delivered to the buyer's nominated transport company warehouse in Istanbul.\n" +
+  "• Standard export packaging is included.\n" +
+  "• Minimum order quantity is 10 rolls. Any in-stock colors may be selected, with a minimum of one roll per color.\n" +
+  "• Payment is made by bank transfer upon proforma invoice approval.";
+
 const PRICE_LIST_TERMS_LANGUAGES: Array<{
   code: PriceListTermsLanguage;
   label: string;
@@ -10758,6 +10768,7 @@ function CustomersManagementPage({
   const [priceQuotePreviewError, setPriceQuotePreviewError] = useState("");
   const [priceListPdfLayout, setPriceListPdfLayout] = useState<PriceListLayoutVariant>("classic");
   const [priceListPdfIncludeStamp, setPriceListPdfIncludeStamp] = useState(true);
+  const [priceListTermsDialogOpen, setPriceListTermsDialogOpen] = useState(false);
   const [priceListPdfSource, setPriceListPdfSource] = useState<"DEPO" | "ANTREPO_TRANSIT">("DEPO");
   const [priceListPdfCurrency, setPriceListPdfCurrency] = useState<"USD" | "EUR" | "TRY">("USD");
   const [priceListPdfDate, setPriceListPdfDate] = useState(() => new Date().toISOString().slice(0, 10));
@@ -10814,6 +10825,19 @@ function CustomersManagementPage({
     () => filteredCustomers.find((c) => c.id === selectedCustomerId) ?? customers.find((c) => c.id === selectedCustomerId) ?? filteredCustomers[0],
     [filteredCustomers, customers, selectedCustomerId],
   );
+  const priceListDefaultTerms = selectedCustomer?.customerType === "foreign" && priceListPdfTermsLang === "en"
+    ? EXPORT_PRICE_LIST_TERMS_EN
+    : (PRICE_LIST_TERMS_LANGUAGES.find((item) => item.code === priceListPdfTermsLang)?.defaultText ?? PRICE_LIST_TERMS_LANGUAGES[0].defaultText);
+
+  useEffect(() => {
+    if (!selectedCustomer) return;
+    if (selectedCustomer.customerType === "foreign") {
+      setPriceListPdfTermsLang("en");
+      setPriceListPdfTermsByLang((current) => ({ ...current, en: EXPORT_PRICE_LIST_TERMS_EN }));
+    } else {
+      setPriceListPdfTermsLang("tr");
+    }
+  }, [selectedCustomer?.id]);
 
   useEffect(() => {
     if (!selectedCustomer) return;
@@ -11349,30 +11373,38 @@ function CustomersManagementPage({
     setError("");
     try {
       const targetRecord = recordOverride ?? selectedQuoteRecord;
-      let recordForPdf = targetRecord;
-      let quoteNum = targetRecord?.quoteNumber || nextRevisionPreviewNumber;
-      if (!targetRecord && !selectedCustomer.id.startsWith("cp-") && canEditCustomers) {
-        const created = await savePriceQuoteSnapshot(undefined, false);
-        if (created?.quoteNumber) {
-          quoteNum = created.quoteNumber;
-          recordForPdf = created;
-        }
-      }
+      const quoteNum = targetRecord?.quoteNumber || nextRevisionPreviewNumber;
       await renderAndDownloadPriceListPdf(
         stage,
         targetRecord?.customerSnapshot?.name || customerNameDraft || selectedCustomer.name || "Musteri",
         targetRecord?.date || priceListPdfDate,
         quoteNum,
         action,
-        recordForPdf
-          ? { customerId: selectedCustomer.id, quoteId: recordForPdf.id }
+        targetRecord
+          ? { customerId: selectedCustomer.id, quoteId: targetRecord.id }
           : undefined,
       );
       if (!targetRecord) {
-        setSuccess(`${quoteNum} numaralı fiyat teklifi kaydedildi ve PDF indirildi.`);
+        setSuccess("PDF indirildi. Teklif geçmişine ayrıca kaydedilmedi.");
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Fiyat listesi PDF oluşturulamadı.");
+    } finally {
+      setPriceListPdfBusy(false);
+    }
+  };
+
+  const savePriceQuoteFromPanel = async () => {
+    if (priceListPdfBusy || !selectedCustomer || selectedCustomer.id.startsWith("cp-")) return;
+    setPriceListPdfBusy(true);
+    setError("");
+    try {
+      const created = await savePriceQuoteSnapshot();
+      if (created) {
+        setSuccess(`${created.quoteNumber} numaralı teklif revizyon geçmişine kaydedildi.`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Teklif kaydedilemedi.");
     } finally {
       setPriceListPdfBusy(false);
     }
@@ -12219,27 +12251,14 @@ function CustomersManagementPage({
                               type="button"
                               className="secondary"
                               disabled={priceListPdfBusy}
-                              onClick={async () => {
-                                setPriceListPdfBusy(true);
-                                setError("");
-                                try {
-                                  const created = await savePriceQuoteSnapshot();
-                                  if (created) {
-                                    setSuccess(`${created.quoteNumber} numaralı fiyat teklifi geçmişe kaydedildi.`);
-                                  }
-                                } catch (err) {
-                                  setError(err instanceof Error ? err.message : "Teklif kaydedilemedi.");
-                                } finally {
-                                  setPriceListPdfBusy(false);
-                                }
-                              }}
+                              onClick={() => void savePriceQuoteFromPanel()}
                             >
                               <Check size={15} aria-hidden="true" />
-                              <span> Sadece Teklifi Kaydet</span>
+                              <span>Teklif olarak kaydet</span>
                             </button>
                           )}
                           <button type="button" className="primary" disabled={priceListPdfBusy} onClick={() => void downloadPriceListPdf()}>
-                            <Download aria-hidden="true" /> {priceListPdfBusy ? "PDF hazırlanıyor…" : "Teklifi Kaydet & PDF İndir"}
+                            <Download aria-hidden="true" /> {priceListPdfBusy ? "PDF hazırlanıyor…" : "PDF indir"}
                           </button>
                         </div>
 
@@ -12477,6 +12496,7 @@ function CustomersManagementPage({
             : `${customerNameDraft || selectedCustomer.name} · 3 sütunlu A4 fiyat teklifi`}
           onClose={() => {
             if (priceListPdfBusy) return;
+            setPriceListTermsDialogOpen(false);
             setPriceListPdfOpen(false);
             if (selectedQuoteRecord) setSelectedQuoteId("");
           }}
@@ -12547,48 +12567,50 @@ function CustomersManagementPage({
               <span>Teklif tarihi</span>
               <input type="date" value={priceListPdfDate} onChange={(e) => setPriceListPdfDate(e.target.value)} />
             </label>
-            <button type="button" className="primary" disabled={priceListPdfBusy} onClick={() => void downloadPriceListPdf()}>
-              <Download aria-hidden="true" /> {priceListPdfBusy ? "PDF hazırlanıyor…" : "PDF İndir"}
+            <button type="button" className="secondary price-list-terms-trigger" onClick={() => setPriceListTermsDialogOpen(true)}>
+              <NotepadText size={16} aria-hidden="true" />
+              <span>
+                <b>Genel koşullar</b>
+                <small>{PRICE_LIST_TERMS_LANGUAGES.find((item) => item.code === priceListPdfTermsLang)?.label || "Türkçe"}</small>
+              </span>
+              <ChevronDown size={15} aria-hidden="true" />
             </button>
           </div>}
-          {!selectedQuoteRecord && <div className="field price-list-terms-field" style={{ marginBottom: 10 }}>
-            <div className="price-list-terms-toolbar">
-              <span>Genel koşullar (PDF alt metni)</span>
-              <div className="price-list-terms-lang-pills" role="group" aria-label="Genel koşullar dili">
-                {PRICE_LIST_TERMS_LANGUAGES.map((item) => {
-                  const isActive = priceListPdfTermsLang === item.code;
-                  const isCustomized = (priceListPdfTermsByLang[item.code] ?? "").trim() !== item.defaultText.trim();
-                  return (
-                    <button
-                      key={item.code}
-                      type="button"
-                      className={`price-list-terms-lang-btn ${isActive ? "active" : ""}`}
-                      onClick={() => setPriceListPdfTermsLang(item.code)}
-                      title={`${item.label}${isCustomized ? " (Özel düzenlenmiş metin)" : ""}`}
-                    >
-                      <span>{item.label}</span>
-                      {isCustomized && <i className="price-list-terms-custom-dot" aria-hidden="true" />}
-                    </button>
-                  );
-                })}
-                {(() => {
-                  const activeLangMeta = PRICE_LIST_TERMS_LANGUAGES.find((item) => item.code === priceListPdfTermsLang) ?? PRICE_LIST_TERMS_LANGUAGES[0];
-                  const isActiveCustomized = priceListPdfTerms.trim() !== activeLangMeta.defaultText.trim();
-                  if (!isActiveCustomized) return null;
-                  return (
-                    <button
-                      type="button"
-                      className="price-list-terms-reset-btn"
-                      onClick={() => setPriceListPdfTerms(activeLangMeta.defaultText)}
-                    >
-                      Varsayılan metne dön
-                    </button>
-                  );
-                })()}
+          {!selectedQuoteRecord && (
+            <div className="price-list-draft-toolbar">
+              <div className={`price-list-draft-status ${draftChangeCount ? "is-dirty" : "is-saved"}`}>
+                <FileText size={18} aria-hidden="true" />
+                <span>
+                  <b>Teklif taslağı</b>
+                  <small>{draftChangeCount ? `${draftChangeCount} kaydedilmemiş fiyat değişikliği` : `${pricedProductCount} kayıtlı fiyat · taslak güncel`}</small>
+                </span>
+              </div>
+              <div className="price-list-draft-actions">
+                {canEditCustomers && (
+                  <button type="button" className="secondary is-danger" disabled={busy || priceListPdfBusy || draftChangeCount === 0} onClick={discardCustomerPriceDraft}>
+                    <Trash2 size={16} aria-hidden="true" />
+                    <span>Taslağı sil</span>
+                  </button>
+                )}
+                {canEditCustomers && (
+                  <button type="button" className="secondary" disabled={busy || priceListPdfBusy || draftChangeCount === 0} onClick={() => void saveCustomerPrices()}>
+                    <Check size={16} aria-hidden="true" />
+                    <span>{busy ? "Kaydediliyor…" : "Fiyat taslağını kaydet"}</span>
+                  </button>
+                )}
+                {canEditCustomers && !selectedCustomer.id.startsWith("cp-") && (
+                  <button type="button" className="primary price-list-save-quote-btn" disabled={busy || priceListPdfBusy} onClick={() => void savePriceQuoteFromPanel()}>
+                    <FileText size={16} aria-hidden="true" />
+                    <span>{priceListPdfBusy ? "Kaydediliyor…" : "Teklif olarak kaydet"}</span>
+                  </button>
+                )}
+                <button type="button" className="secondary price-list-download-btn" disabled={busy || priceListPdfBusy} onClick={() => void downloadPriceListPdf()}>
+                  <Download size={16} aria-hidden="true" />
+                  <span>{priceListPdfBusy ? "PDF hazırlanıyor…" : "PDF indir"}</span>
+                </button>
               </div>
             </div>
-            <textarea rows={3} value={priceListPdfTerms} onChange={(e) => setPriceListPdfTerms(e.target.value)} />
-          </div>}
+          )}
           <div className={`price-list-pdf-preview-scroll ${selectedQuoteRecord ? "price-list-pdf-render-source" : ""}`} ref={priceListPdfViewportRef}>
             <div className="price-list-pdf-zoom-layer" style={selectedQuoteRecord ? ({ zoom: priceListPreviewZoom } as React.CSSProperties) : undefined}>
               <PriceListPdfDocumentPages
@@ -12617,6 +12639,53 @@ function CustomersManagementPage({
               />
             </div>
           </div>
+          {!selectedQuoteRecord && priceListTermsDialogOpen && (
+            <Modal
+              title="Genel koşullar"
+              subtitle="PDF'in alt bölümünde görünecek dili ve metni düzenleyin."
+              onClose={() => setPriceListTermsDialogOpen(false)}
+              className="price-list-terms-dialog"
+            >
+              <div className="field price-list-terms-field">
+                <div className="price-list-terms-toolbar">
+                  <span>Koşul dili</span>
+                  <div className="price-list-terms-lang-pills" role="group" aria-label="Genel koşullar dili">
+                    {PRICE_LIST_TERMS_LANGUAGES.map((item) => {
+                      const isActive = priceListPdfTermsLang === item.code;
+                      const defaultText = selectedCustomer.customerType === "foreign" && item.code === "en" ? EXPORT_PRICE_LIST_TERMS_EN : item.defaultText;
+                      const isCustomized = (priceListPdfTermsByLang[item.code] ?? "").trim() !== defaultText.trim();
+                      return (
+                        <button
+                          key={item.code}
+                          type="button"
+                          className={`price-list-terms-lang-btn ${isActive ? "active" : ""}`}
+                          onClick={() => setPriceListPdfTermsLang(item.code)}
+                          title={`${item.label}${isCustomized ? " (Özel düzenlenmiş metin)" : ""}`}
+                        >
+                          <span>{item.label}</span>
+                          {isCustomized && <i className="price-list-terms-custom-dot" aria-hidden="true" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <textarea rows={8} value={priceListPdfTerms} onChange={(e) => setPriceListPdfTerms(e.target.value)} />
+                <div className="price-list-terms-dialog-actions">
+                  {(() => {
+                    const isActiveCustomized = priceListPdfTerms.trim() !== priceListDefaultTerms.trim();
+                    return isActiveCustomized ? (
+                      <button type="button" className="secondary" onClick={() => setPriceListPdfTerms(priceListDefaultTerms)}>
+                        <RotateCcw size={15} aria-hidden="true" /> Varsayılan metne dön
+                      </button>
+                    ) : <span />;
+                  })()}
+                  <button type="button" className="primary" onClick={() => setPriceListTermsDialogOpen(false)}>
+                    <Check size={15} aria-hidden="true" /> Uygula
+                  </button>
+                </div>
+              </div>
+            </Modal>
+          )}
         </Modal>
       )}
     </section>
