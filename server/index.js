@@ -7143,6 +7143,7 @@ async function handleOrderBoard(req, res, url, parts) {
     const termsLanguage = ["tr", "en", "az", "ru"].includes(String(body.termsLanguage)) ? String(body.termsLanguage) : "tr";
     const termsText = String(body.termsText ?? "").trim();
     const layoutVariant = body.layoutVariant === "corporate" ? "corporate" : "classic";
+    const includeStamp = body.includeStamp !== false;
     const quoteDate = String(body.date ?? new Date().toISOString().slice(0, 10)).slice(0, 10);
     const note = String(body.note ?? "").trim().slice(0, 500);
     const prices = Object.fromEntries(
@@ -7188,6 +7189,7 @@ async function handleOrderBoard(req, res, url, parts) {
       termsLanguage,
       termsText,
       layoutVariant,
+      includeStamp,
       note,
       pricedCount: Object.keys(prices).length,
       prices,
