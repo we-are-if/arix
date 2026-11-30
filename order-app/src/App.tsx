@@ -934,7 +934,8 @@ type Session = {
   notificationPreferences?: { inApp: boolean; push: boolean; events: Record<string, boolean> };
   notificationPermissions?: { events: Record<string, boolean> };
 };
-type OrderDocumentCreditUsage = { month: string; used: number; freeLimit: number; freeUsed: number; billable: number; unitPriceTry: number; amountTry: number; continuesAfterLimit: boolean };
+type OrderDocumentCreditMonthUsage = { month: string; used: number; freeLimit: number; freeUsed: number; billable: number; unitPriceTry: number; amountTry: number };
+type OrderDocumentCreditUsage = OrderDocumentCreditMonthUsage & { continuesAfterLimit: boolean; history: OrderDocumentCreditMonthUsage[] };
 
 const notificationEventOptions = [
   ["order_created", "Yeni sipariş"], ["order_editing_started", "Sipariş düzenlenmeye başladı"],
@@ -8209,6 +8210,7 @@ function ApprovalFormsPage({
   const [openVersionsId, setOpenVersionsId] = useState("");
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [creditUsage, setCreditUsage] = useState<OrderDocumentCreditUsage | null>(null);
+  const [creditUsageOpen, setCreditUsageOpen] = useState(false);
   const refreshCreditUsage = useCallback(async () => {
     try {
       // api() already unwraps the server's { data } envelope. Reading a
@@ -8469,6 +8471,7 @@ function ApprovalFormsPage({
             className={`approval-credit-button ${creditUsage.billable ? "is-billable" : ""}`}
             title={`Bu ay ${creditUsage.used} kontör kullanıldı. ${Math.max(0, creditUsage.freeLimit - creditUsage.used)} ücretsiz kontör kaldı.${creditUsage.billable ? ` Ek kullanım: ₺${creditUsage.amountTry.toLocaleString("tr-TR")}.` : ` ${creditUsage.freeLimit} sonrası her belge ₺${creditUsage.unitPriceTry}.`}`}
             aria-label={`Bu ay ${creditUsage.used} / ${creditUsage.freeLimit} kontör kullanıldı`}
+            onClick={() => setCreditUsageOpen(true)}
           >
             <CircleDollarSign aria-hidden="true" />
             <span>Kontör</span>
@@ -8477,6 +8480,33 @@ function ApprovalFormsPage({
           <button type="button" className="primary approval-new-offer" onClick={() => setOfferEditorOpen(true)}><Plus aria-hidden="true" /> Yeni teklif</button>
         </div>
       </header>
+      {creditUsageOpen && creditUsage && <Modal
+        title="Kontör kullanımı"
+        subtitle={`Her sipariş belgesi 1 kontördür. Aylık ${creditUsage.freeLimit} kontör ücretsiz, sonrası kontör başına ₺${creditUsage.unitPriceTry}.`}
+        onClose={() => setCreditUsageOpen(false)}
+        className="approval-credit-modal"
+      >
+        <div className="approval-credit-summary">
+          <span><small>Bu ay kullanılan</small><b>{creditUsage.used}</b></span>
+          <span><small>Ücretsiz kalan</small><b>{Math.max(0, creditUsage.freeLimit - creditUsage.used)}</b></span>
+          <span><small>Ücretli kontör</small><b>{creditUsage.billable}</b></span>
+          <span><small>Bu ayki tutar</small><b>₺{creditUsage.amountTry.toLocaleString("tr-TR")}</b></span>
+        </div>
+        <div className="approval-credit-history">
+          <header><b>Aylık kullanım</b><span>Birim ücret: ₺{creditUsage.unitPriceTry}</span></header>
+          {creditUsage.history.map((entry) => {
+            const [year, month] = entry.month.split("-").map(Number);
+            const monthLabel = new Intl.DateTimeFormat("tr-TR", { month: "long", year: "numeric" }).format(new Date(year, month - 1, 1));
+            return <article key={entry.month} className={entry.month === creditUsage.month ? "is-current" : ""}>
+              <span><b>{monthLabel}</b><small>{entry.month === creditUsage.month ? "Güncel ay" : ""}</small></span>
+              <span><small>Kullanılan</small><b>{entry.used}</b></span>
+              <span><small>Ücretsiz</small><b>{entry.freeUsed}/{entry.freeLimit}</b></span>
+              <span><small>Ücretli</small><b>{entry.billable}</b></span>
+              <span><small>Tutar</small><b>₺{entry.amountTry.toLocaleString("tr-TR")}</b></span>
+            </article>;
+          })}
+        </div>
+      </Modal>}
       <nav className="approval-forms-tabs" aria-label="Sipariş formu görünümü">
         <button type="button" className={formsView === "all" ? "active" : ""} onClick={() => setFormsView("all")}>Tümü <b>{orders.length + standaloneOffers.length}</b></button>
         <button type="button" className={formsView === "pending" ? "active" : ""} onClick={() => setFormsView("pending")}>Onay bekleyenler <b>{orders.filter((order) => Boolean(order.approvalForm?.submittedForApproval) && order.approvalForm?.status !== "approved" && order.approvalForm?.status !== "rejected").length}</b></button>

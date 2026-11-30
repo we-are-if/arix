@@ -306,7 +306,7 @@ const VISION_OCR_MONTHLY_LIMIT = Math.max(1, Math.min(1000, Math.trunc(Number(pr
 // Order documents are never blocked by this allowance. Once the monthly free
 // pool is exhausted, each newly created document remains available and is
 // simply added to the usage total.
-const ORDER_DOCUMENT_CREDITS = Object.freeze({ freePerMonth: 200, unitPriceTry: 5 });
+const ORDER_DOCUMENT_CREDITS = Object.freeze({ freePerMonth: 200, unitPriceTry: 10 });
 
 function orderDocumentCreditMonth(now = new Date()) {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Istanbul", year: "numeric", month: "2-digit" }).format(now);
@@ -6016,6 +6016,23 @@ async function handleOrderBoard(req, res, url, parts) {
     const used = stateStore.meteredUseCount(orderDocumentCreditMeterKey(db, req.authUser, month));
     const freeUsed = Math.min(used, ORDER_DOCUMENT_CREDITS.freePerMonth);
     const billable = Math.max(0, used - ORDER_DOCUMENT_CREDITS.freePerMonth);
+    const history = Array.from({ length: 12 }, (_, index) => {
+      const date = new Date();
+      date.setDate(1);
+      date.setMonth(date.getMonth() - index);
+      const historyMonth = orderDocumentCreditMonth(date);
+      const historyUsed = stateStore.meteredUseCount(orderDocumentCreditMeterKey(db, req.authUser, historyMonth));
+      const historyBillable = Math.max(0, historyUsed - ORDER_DOCUMENT_CREDITS.freePerMonth);
+      return {
+        month: historyMonth,
+        used: historyUsed,
+        freeLimit: ORDER_DOCUMENT_CREDITS.freePerMonth,
+        freeUsed: Math.min(historyUsed, ORDER_DOCUMENT_CREDITS.freePerMonth),
+        billable: historyBillable,
+        unitPriceTry: ORDER_DOCUMENT_CREDITS.unitPriceTry,
+        amountTry: historyBillable * ORDER_DOCUMENT_CREDITS.unitPriceTry,
+      };
+    });
     return send(res, 200, {
       data: {
         month,
@@ -6026,6 +6043,7 @@ async function handleOrderBoard(req, res, url, parts) {
         unitPriceTry: ORDER_DOCUMENT_CREDITS.unitPriceTry,
         amountTry: billable * ORDER_DOCUMENT_CREDITS.unitPriceTry,
         continuesAfterLimit: true,
+        history,
       },
     });
   }
