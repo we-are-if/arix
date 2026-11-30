@@ -10995,15 +10995,38 @@ function CustomersManagementPage({
     }
   };
 
-  const discardCustomerPriceDraft = () => {
-    if (!selectedCustomer || draftChangeCount === 0) return;
-    if (!window.confirm("Kaydedilmemiş fiyat değişiklikleri silinsin mi? Kayıtlı fiyatlar korunacak.")) return;
-    const savedDepo = selectedCustomer.priceLists?.DEPO ?? selectedCustomer.prices ?? {};
-    const savedAntrepo = selectedCustomer.priceLists?.ANTREPO_TRANSIT ?? {};
-    setCustomerPriceDraft(Object.fromEntries(Object.entries(savedDepo).map(([code, price]) => [code, String(price)])));
-    setCustomerAntrepoPriceDraft(Object.fromEntries(Object.entries(savedAntrepo).map(([code, price]) => [code, String(price)])));
-    setSuccess("Kaydedilmemiş fiyat taslağı silindi; kayıtlı fiyatlar geri yüklendi.");
+  const deleteCustomerPriceDraft = async () => {
+    if (!selectedCustomer || (pricedProductCount === 0 && draftChangeCount === 0)) return;
+    const listLabel = selectedCustomer.customerType === "foreign" && priceListPdfSource === "ANTREPO_TRANSIT"
+      ? "Antrepo / Transit"
+      : "Depo";
+    if (!window.confirm(`${listLabel} fiyat taslağı tamamen silinsin mi? Geçmişte kaydedilmiş teklif revizyonları korunacak.`)) return;
+    setBusy(true);
     setError("");
+    setSuccess("");
+    try {
+      const savedDepo = selectedCustomer.priceLists?.DEPO ?? selectedCustomer.prices ?? {};
+      const savedAntrepo = selectedCustomer.priceLists?.ANTREPO_TRANSIT ?? {};
+      const nextDepo = priceListPdfSource === "DEPO" ? {} : savedDepo;
+      const nextAntrepo = priceListPdfSource === "ANTREPO_TRANSIT" ? {} : savedAntrepo;
+      await api(`/api/orders/customers/${encodeURIComponent(selectedCustomer.id)}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          prices: nextDepo,
+          ...(selectedCustomer.customerType === "foreign"
+            ? { priceLists: { DEPO: nextDepo, ANTREPO_TRANSIT: nextAntrepo } }
+            : {}),
+        }),
+      });
+      setCustomerPriceDraft(Object.fromEntries(Object.entries(nextDepo).map(([code, price]) => [code, String(price)])));
+      setCustomerAntrepoPriceDraft(Object.fromEntries(Object.entries(nextAntrepo).map(([code, price]) => [code, String(price)])));
+      setSuccess(`${listLabel} fiyat taslağı silindi. Geçmiş teklif revizyonları korundu.`);
+      await onReload();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Fiyat taslağı silinemedi.");
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleAddCustomer = async (e: React.FormEvent) => {
@@ -11762,8 +11785,8 @@ function CustomersManagementPage({
                       <span>{busy ? "Kaydediliyor…" : "Taslağı kaydet"}</span>
                     </button>
                   )}
-                  {canEditCustomers && draftChangeCount > 0 && (
-                    <button type="button" className="secondary is-danger" disabled={busy} onClick={discardCustomerPriceDraft}>
+                  {canEditCustomers && (pricedProductCount > 0 || draftChangeCount > 0) && (
+                    <button type="button" className="secondary is-danger" disabled={busy} onClick={() => void deleteCustomerPriceDraft()}>
                       <Trash2 size={15} aria-hidden="true" />
                       <span>Taslağı sil</span>
                     </button>
@@ -12590,7 +12613,7 @@ function CustomersManagementPage({
               </div>
               <div className="price-list-draft-actions">
                 {canEditCustomers && (
-                  <button type="button" className="secondary is-danger" disabled={busy || priceListPdfBusy || draftChangeCount === 0} onClick={discardCustomerPriceDraft}>
+                  <button type="button" className="secondary is-danger" disabled={busy || priceListPdfBusy || (pricedProductCount === 0 && draftChangeCount === 0)} onClick={() => void deleteCustomerPriceDraft()}>
                     <Trash2 size={16} aria-hidden="true" />
                     <span>Taslağı sil</span>
                   </button>
