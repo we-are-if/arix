@@ -3662,6 +3662,10 @@ textarea {
 .customer-create-note { grid-column:span 2; }
 .customer-create-form > footer { display:flex; justify-content:flex-end; gap:8px; border-top:1px solid #e4e9f0; background:#f8fafc; padding:10px 14px; }
 .customer-create-form > footer button { min-height:38px; white-space:nowrap; }
+.customer-create-modal .modal-panel { width:min(760px,96vw); max-width:760px; }
+.customer-create-modal .modal-body { padding:14px; }
+.customer-create-dialog-form { border-radius:12px; box-shadow:none; }
+.customer-create-dialog-form .customer-create-fields { grid-template-columns:repeat(2,minmax(0,1fr)); }
 .customer-manager-grid { display:grid; min-height:520px; grid-template-columns:minmax(230px,.35fr) minmax(440px,1fr); overflow:hidden; border:1px solid #dfe5ee; border-radius:8px; background:#fff; }
 .customer-list-panel { min-width:0; border-right:1px solid #e4e9f0; background:#f8fafc; }
 .customer-list-panel > header, .customer-price-panel > header { display:flex; min-height:58px; align-items:center; justify-content:space-between; gap:12px; border-bottom:1px solid #e4e9f0; padding:10px 14px; }
@@ -3722,6 +3726,7 @@ textarea {
 .theme-dark .customer-type-tabs button.active { background:#2c2857; color:#c8c2ff; }
 @media (max-width:850px) { .customer-manager-toolbar { align-items:stretch; flex-direction:column; } .customer-create-fields { grid-template-columns:1fr 1fr; } .customer-manager-grid { grid-template-columns:1fr; } .customer-list-panel { border-right:0; border-bottom:1px solid #e4e9f0; } .customer-list { max-height:220px; } }
 @media (max-width:560px) { .customer-create-fields { grid-template-columns:1fr; } .customer-create-note { grid-column:auto; } .customer-create-form > footer button { flex:1; } }
+@media (max-width:560px) { .customer-create-modal .modal-panel { width:calc(100% - 20px); max-height:92dvh; border-radius:18px; } .customer-create-modal .modal-body { padding:10px; } .customer-create-dialog-form .customer-create-fields { grid-template-columns:1fr; } }
 @media (max-width:650px) { .customer-price-dual { grid-template-columns:1fr; } .customer-price-column { border-right:0; border-bottom:1px solid #e4e9f0; } }
 
 /* Badge & Alias styling */

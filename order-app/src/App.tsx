@@ -2646,7 +2646,12 @@ export default function App() {
     if (!session) return;
     const tasks: Array<Promise<unknown>> = [];
     if (sessionCan(session, "products.view") || sessionCan(session, "products.manage")) tasks.push(api<Product[]>("/api/orders/catalog").then(setProducts)); else setProducts([]);
-    if (sessionCan(session, "counterparties.view") || sessionCan(session, "counterparties.manage")) tasks.push(api<Customer[]>("/api/orders/customers").then(setCustomers)); else setCustomers([]);
+    if (
+      sessionCan(session, "counterparties.view") ||
+      sessionCan(session, "counterparties.manage") ||
+      sessionCan(session, "orders.create") ||
+      sessionCan(session, "order_forms.edit")
+    ) tasks.push(api<Customer[]>("/api/orders/customers").then(setCustomers)); else setCustomers([]);
     if (sessionCan(session, "company.view") || sessionCan(session, "company.manage")) tasks.push(api<AliasRule[]>("/api/orders/aliases").then(setAliases)); else setAliases([]);
     if (sessionCan(session, "orders.days.view") || sessionCan(session, "orders.days.manage")) tasks.push(api<OrderDay>("/api/orders/day").then(setOrderDay)); else setOrderDay(null);
     if (sessionCan(session, "orders.view")) {
@@ -11567,17 +11572,14 @@ function CustomersManagementPage({
         </div>
 
         {showCustomerCreate && (
-          <form onSubmit={handleAddCustomer} className="customer-create-form customers-inline-create">
-            <header>
-              <div>
-                <b>Yeni müşteri kartı</b>
-                <span>{newCustomerType === "foreign" ? "Yurtdışı / İhracat müşterisi" : "Yurtiçi müşteri"}</span>
-              </div>
-              <button type="button" className="icon-button" onClick={() => setShowCustomerCreate(false)} aria-label="Kapat">
-                <X size={16} aria-hidden="true" />
-              </button>
-            </header>
-            <div className="customer-create-type" role="tablist">
+          <Modal
+            title="Yeni müşteri kartı"
+            subtitle={newCustomerType === "foreign" ? "Yurtdışı / İhracat müşterisi" : "Yurtiçi müşteri"}
+            onClose={() => { if (!busy) setShowCustomerCreate(false); }}
+            className="customer-create-modal"
+          >
+          <form onSubmit={handleAddCustomer} className="customer-create-form customer-create-dialog-form">
+            <div className="customer-create-type" role="tablist" aria-label="Müşteri türü">
               <button type="button" className={newCustomerType === "domestic" ? "active" : ""} onClick={() => setNewCustomerType("domestic")}>Yurtiçi</button>
               <button type="button" className={newCustomerType === "foreign" ? "active" : ""} onClick={() => { setNewCustomerType("foreign"); setNewCustomerSalesRepresentative("Ekrem Tiryaki"); setNewCustomerSalesRepresentativeUserId(""); }}>İhracat</button>
             </div>
@@ -11615,6 +11617,7 @@ function CustomersManagementPage({
               <button type="submit" className="primary" disabled={busy || !newCustomerName.trim() || (newCustomerType === "foreign" && !newCustomerCountry.trim())}>Müşteriyi kaydet</button>
             </footer>
           </form>
+          </Modal>
         )}
 
         <div className="customers-directory-list">
