@@ -253,7 +253,7 @@ const DEFAULT_RULES: CalculationRules = {
 };
 
 const DEFAULT_CARD_LIMIT_RULES: CardLimitRules = {
-  opening: false,
+  opening: true,
   income: false,
   onlinePayment: false,
   sameBankTransfer: false,
@@ -261,26 +261,22 @@ const DEFAULT_CARD_LIMIT_RULES: CardLimitRules = {
   cashOut: false,
 };
 
-// Card limits are bank-specific.  For Kapital and ABB the monthly cap is the
-// remaining amount after the carried balance, outgoing interbank transfers and
-// cash withdrawals; incoming money is never part of that volume.
+// Card limits are bank-specific. The carried balance always consumes the cap;
+// only the selected same-bank/interbank transfers consume the rest. Incoming
+// money, online payments and cash withdrawals never change the remaining cap.
 const defaultCardLimitRulesForBank = (bank: string): CardLimitRules => {
   const normalized = bank.trim().toLocaleLowerCase("az-AZ");
   if (normalized === "kapital bank" || normalized === "abb") {
     return {
       ...DEFAULT_CARD_LIMIT_RULES,
-      opening: true,
       diffBankTransfer: true,
-      cashOut: true,
     };
   }
   return { ...DEFAULT_CARD_LIMIT_RULES };
 };
 const CARD_LIMIT_RULE_OPTIONS: readonly { key: CardLimitRuleKey; label: string; description: string }[] = [
-  { key: "onlinePayment", label: "Onlayn ödəniş", description: "Kartla edilən onlayn ödənişlər" },
   { key: "sameBankTransfer", label: "Eyni banka köçürmə", description: "Eyni bank daxilində çıxan köçürmə" },
   { key: "diffBankTransfer", label: "Fərqli banka köçürmə", description: "Başqa banka çıxan köçürmə" },
-  { key: "cashOut", label: "Nağdlaşdırma", description: "Kartdan kassaya çıxarılan vəsait" },
 ];
 const CARD_STATUS_OPTIONS: readonly { value: CardStatus; label: string }[] = [
   { value: "", label: "Aktiv" },
@@ -333,7 +329,14 @@ const normalizeCardLimitSettings = (saved?: CardLimitSettings | null, isSparexpe
     return [report.bank, {
       // A new bank starts from its actual bank rule.  Saved user choices still
       // remain editable, but income must never be counted as a limit channel.
-      rules: { ...defaultCardLimitRulesForBank(report.bank), ...(existing?.rules || {}), income: false },
+      rules: {
+        ...defaultCardLimitRulesForBank(report.bank),
+        ...(existing?.rules || {}),
+        opening: true,
+        income: false,
+        onlinePayment: false,
+        cashOut: false,
+      },
       limits: Object.fromEntries(report.rows.map((row) => [
         row.person,
         Number.isFinite(Number(limits[row.person]))
@@ -6906,9 +6909,9 @@ function AccountsView({
         const balance = Math.round((opening + activityDelta(activity)) * 100) / 100;
         const monthlyLimit = Math.max(0, Number(bankLimitSettings.limits[baseRow.person] ?? baseRow.monthlyLimit ?? 0));
         const limitValues: Record<CardLimitRuleKey, number> = { opening, ...activity };
-        // Each bank has its own volume rules.  Selected outgoing movement types
-        // count only when they are explicitly enabled for that bank.
-        const limitUsage = (bankLimitSettings.rules.opening ? Math.abs(limitValues.opening) : 0)
+        // The opening balance always consumes the cap. Only same-bank and
+        // interbank transfers explicitly enabled for that bank are added.
+        const limitUsage = Math.abs(limitValues.opening)
           + CARD_LIMIT_RULE_OPTIONS.reduce(
             (sum, item) => sum + (bankLimitSettings.rules[item.key] ? Math.abs(limitValues[item.key]) : 0),
             0
@@ -7795,7 +7798,7 @@ function CardLimitSettingsDialog({ settings, initialBank, onClose, onSave, isSpa
       </div>
       <div className="card-limit-settings-body">
         <section className="card-limit-rules">
-          <div className="card-limit-section-heading"><div><h3>{selectedBank} qaydaları</h3><p>Limit yalnız kartdan çıxan hərəkətlərlə hesablanır. Bu bankda limitə təsir edən çıxış növlərini ayrıca seçin.</p></div></div>
+          <div className="card-limit-section-heading"><div><h3>{selectedBank} qaydaları</h3><p>Ay başı balansı həmişə limitdən çıxılır. Bu bankda limitə təsir edən köçürmə növlərini seçin.</p></div></div>
           <div className="card-limit-rule-list">
             {CARD_LIMIT_RULE_OPTIONS.map((item) => <label key={item.key}>
               <input type="checkbox" checked={Boolean(bankSettings.rules[item.key])} onChange={(event) => updateRule(item.key, event.target.checked)} />
