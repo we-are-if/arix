@@ -262,8 +262,8 @@ const DEFAULT_CARD_LIMIT_RULES: CardLimitRules = {
 };
 
 // Card limits are bank-specific. The carried balance always consumes the cap;
-// only the selected same-bank/interbank transfers consume the rest. Incoming
-// money, online payments and cash withdrawals never change the remaining cap.
+// the movement types selected for that bank consume the rest. Incoming money
+// is never part of the limit volume.
 const defaultCardLimitRulesForBank = (bank: string): CardLimitRules => {
   const normalized = bank.trim().toLocaleLowerCase("az-AZ");
   if (normalized === "kapital bank" || normalized === "abb") {
@@ -275,8 +275,10 @@ const defaultCardLimitRulesForBank = (bank: string): CardLimitRules => {
   return { ...DEFAULT_CARD_LIMIT_RULES };
 };
 const CARD_LIMIT_RULE_OPTIONS: readonly { key: CardLimitRuleKey; label: string; description: string }[] = [
+  { key: "onlinePayment", label: "Onlayn / POS ödəniş", description: "Kartla edilən onlayn və POS ödənişləri" },
   { key: "sameBankTransfer", label: "Eyni banka köçürmə", description: "Eyni bank daxilində çıxan köçürmə" },
   { key: "diffBankTransfer", label: "Fərqli banka köçürmə", description: "Başqa banka çıxan köçürmə" },
+  { key: "cashOut", label: "Nağdlaşdırma", description: "Kartdan kassaya çıxarılan vəsait" },
 ];
 const CARD_STATUS_OPTIONS: readonly { value: CardStatus; label: string }[] = [
   { value: "", label: "Aktiv" },
@@ -334,8 +336,6 @@ const normalizeCardLimitSettings = (saved?: CardLimitSettings | null, isSparexpe
         ...(existing?.rules || {}),
         opening: true,
         income: false,
-        onlinePayment: false,
-        cashOut: false,
       },
       limits: Object.fromEntries(report.rows.map((row) => [
         row.person,
@@ -6909,8 +6909,8 @@ function AccountsView({
         const balance = Math.round((opening + activityDelta(activity)) * 100) / 100;
         const monthlyLimit = Math.max(0, Number(bankLimitSettings.limits[baseRow.person] ?? baseRow.monthlyLimit ?? 0));
         const limitValues: Record<CardLimitRuleKey, number> = { opening, ...activity };
-        // The opening balance always consumes the cap. Only same-bank and
-        // interbank transfers explicitly enabled for that bank are added.
+        // The opening balance always consumes the cap. Only movement types
+        // explicitly enabled for that bank are added.
         const limitUsage = Math.abs(limitValues.opening)
           + CARD_LIMIT_RULE_OPTIONS.reduce(
             (sum, item) => sum + (bankLimitSettings.rules[item.key] ? Math.abs(limitValues[item.key]) : 0),
@@ -7798,7 +7798,7 @@ function CardLimitSettingsDialog({ settings, initialBank, onClose, onSave, isSpa
       </div>
       <div className="card-limit-settings-body">
         <section className="card-limit-rules">
-          <div className="card-limit-section-heading"><div><h3>{selectedBank} qaydaları</h3><p>Ay başı balansı həmişə limitdən çıxılır. Bu bankda limitə təsir edən köçürmə növlərini seçin.</p></div></div>
+          <div className="card-limit-section-heading"><div><h3>{selectedBank} qaydaları</h3><p>Ay başı balansı həmişə limitdən çıxılır. Bu bankda limitə təsir edən hərəkət növlərini seçin.</p></div></div>
           <div className="card-limit-rule-list">
             {CARD_LIMIT_RULE_OPTIONS.map((item) => <label key={item.key}>
               <input type="checkbox" checked={Boolean(bankSettings.rules[item.key])} onChange={(event) => updateRule(item.key, event.target.checked)} />
