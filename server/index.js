@@ -205,6 +205,7 @@ function requiredPreparedRollError(items) {
     : "";
 }
 const DATA_DIR = join(__dirname, "data");
+const PRICE_QUOTE_PDF_DIR = join(DATA_DIR, "price-quote-pdfs");
 const ORDER_UPLOAD_DIR = join(DATA_DIR, "order-uploads");
 const STOCK_IMPORT_DIR = join(DATA_DIR, "stock-imports");
 const ORDER_ARCHIVE_ROOT = String(
@@ -2927,6 +2928,11 @@ function priceQuoteVerificationCode(quoteNumber, customerId, pricedCount) {
   return `ARX-${hex.slice(0, 4)}-${hex.slice(4, 8)}`;
 }
 
+function publicPriceQuotePdfPath(quote) {
+  const quoteId = safeWindowsPathSegment(String(quote?.id || ""));
+  return quoteId ? join(PRICE_QUOTE_PDF_DIR, `${quoteId}.pdf`) : "";
+}
+
 async function verifyPublicPriceQuote(req, res, url) {
   if (req.method !== "GET") return send(res, 405, { error: "Yalnız görüntüleme desteklenir." });
   const requestedCode = String(url.searchParams.get("code") || "").trim().toUpperCase();
@@ -2945,8 +2951,24 @@ async function verifyPublicPriceQuote(req, res, url) {
   const ok = Boolean(match);
   const quote = match?.quote;
   const customer = match?.customer;
+  if (ok && String(url.searchParams.get("format") || "").toLowerCase() === "pdf") {
+    const pdfPath = publicPriceQuotePdfPath(quote);
+    const pdf = pdfPath ? await readFile(pdfPath).catch(() => null) : null;
+    if (!pdf?.length) return send(res, 404, { error: "Bu fiyat teklifi için PDF kaydı henüz hazır değil." });
+    const download = url.searchParams.get("download") === "1";
+    const safeQuoteNumber = safeWindowsPathSegment(String(quote.quoteNumber || "fiyat-teklifi")) || "fiyat-teklifi";
+    res.writeHead(200, {
+      "content-type": "application/pdf",
+      "content-length": pdf.length,
+      "content-disposition": `${download ? "attachment" : "inline"}; filename="AriX-${safeQuoteNumber}.pdf"`,
+      "cache-control": "private, max-age=300",
+      "x-content-type-options": "nosniff",
+    });
+    return res.end(pdf);
+  }
   const title = ok ? "Belge doğrulandı" : "Belge doğrulanamadı";
-  const html = `<!doctype html><html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · AriX</title><style>*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:20px;background:#f4f7fb;color:#172033;font-family:Inter,Segoe UI,Arial,sans-serif}.card{width:min(560px,100%);padding:28px;border:1px solid #dce3ee;border-radius:20px;background:#fff;box-shadow:0 24px 70px rgba(15,23,42,.12)}.brand{display:flex;align-items:center;gap:10px;color:#4f46e5;font-weight:900}.mark{display:grid;width:38px;height:38px;place-items:center;border-radius:12px;background:linear-gradient(135deg,#34d399,#4f46e5);color:#fff}.state{margin:24px 0 18px;padding:16px;border-radius:14px;background:${ok ? "#ecfdf5" : "#fff1f2"};color:${ok ? "#047857" : "#be123c"}}h1{margin:0 0 5px;font-size:22px}.state p{margin:0;font-size:13px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}.item{padding:11px;border:1px solid #e6eaf1;border-radius:11px}.item small{display:block;margin-bottom:4px;color:#64748b;font-size:10px;font-weight:800}.item b{font-size:13px;overflow-wrap:anywhere}.foot{margin-top:18px;color:#64748b;font-size:11px;text-align:center}@media(max-width:520px){.card{padding:20px}.grid{grid-template-columns:1fr}}</style></head><body><main class="card"><div class="brand"><span class="mark">AX</span><span>AriX Sipariş sistemi</span></div><section class="state"><h1>${title}</h1><p>${ok ? "Bu kayıt AriX sistemindeki özgün fiyat teklifi kaydıyla eşleşiyor." : "Bu doğrulama koduyla eşleşen kayıt bulunamadı. Belge değiştirilmiş veya kayıt dışı olabilir."}</p></section>${ok ? `<div class="grid"><div class="item"><small>TEKLİF NO</small><b>${escapeEmailHtml(quote.quoteNumber)}</b></div><div class="item"><small>DOĞRULAMA KODU</small><b>${escapeEmailHtml(match.code)}</b></div><div class="item"><small>MÜŞTERİ</small><b>${escapeEmailHtml(quote.customerSnapshot?.name || customer.name)}</b></div><div class="item"><small>REVİZYON</small><b>Rev.${String(quote.revision || 0).padStart(2, "0")}</b></div><div class="item"><small>KAYIT TARİHİ</small><b>${escapeEmailHtml(new Date(quote.createdAt).toLocaleString("tr-TR"))}</b></div><div class="item"><small>ÜRÜN SAYISI</small><b>${escapeEmailHtml(quote.pricedCount)} fiyatlı ürün</b></div></div>` : ""}<div class="foot">Salt okunur doğrulama · Fiyatlar ve iletişim bilgileri güvenlik nedeniyle gösterilmez.</div></main></body></html>`;
+  const pdfUrl = `/api/verify-price-quote?code=${encodeURIComponent(requestedCode)}&format=pdf`;
+  const html = `<!doctype html><html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · AriX</title><style>*{box-sizing:border-box}body{margin:0;min-height:100vh;padding:20px;background:#f4f7fb;color:#172033;font-family:Inter,Segoe UI,Arial,sans-serif}.card{width:min(980px,100%);margin:auto;padding:28px;border:1px solid #dce3ee;border-radius:20px;background:#fff;box-shadow:0 24px 70px rgba(15,23,42,.12)}.brand{display:flex;align-items:center;gap:10px;color:#4f46e5;font-weight:900}.brand img{width:42px;height:42px;object-fit:contain}.state{margin:24px 0 18px;padding:16px;border-radius:14px;background:${ok ? "#ecfdf5" : "#fff1f2"};color:${ok ? "#047857" : "#be123c"}}h1{margin:0 0 5px;font-size:22px}.state p{margin:0;font-size:13px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}.item{padding:11px;border:1px solid #e6eaf1;border-radius:11px}.item small{display:block;margin-bottom:4px;color:#64748b;font-size:10px;font-weight:800}.item b{font-size:13px;overflow-wrap:anywhere}.pdf-actions{display:flex;gap:10px;margin:18px 0 10px}.pdf-actions a{display:inline-flex;align-items:center;justify-content:center;min-height:42px;padding:0 16px;border-radius:10px;background:#5145e5;color:#fff;font-size:13px;font-weight:800;text-decoration:none}.pdf-actions a.secondary{border:1px solid #c7d2fe;background:#eef2ff;color:#4338ca}.pdf-frame{width:100%;height:min(72vh,900px);border:1px solid #dce3ee;border-radius:12px;background:#eef2f7}.foot{margin-top:18px;color:#64748b;font-size:11px;text-align:center}@media(max-width:520px){body{padding:10px}.card{padding:18px}.grid{grid-template-columns:1fr}.pdf-actions{display:grid;grid-template-columns:1fr 1fr}.pdf-frame{height:65vh}}</style></head><body><main class="card"><div class="brand"><img src="https://order.arix.az/arix-icon-192.png" alt="AriX"><span>AriX Sipariş sistemi</span></div><section class="state"><h1>${title}</h1><p>${ok ? "Bu kayıt AriX sistemindeki özgün fiyat teklifi kaydıyla eşleşiyor." : "Bu doğrulama koduyla eşleşen kayıt bulunamadı. Belge değiştirilmiş veya kayıt dışı olabilir."}</p></section>${ok ? `<div class="grid"><div class="item"><small>TEKLİF NO</small><b>${escapeEmailHtml(quote.quoteNumber)}</b></div><div class="item"><small>DOĞRULAMA KODU</small><b>${escapeEmailHtml(match.code)}</b></div><div class="item"><small>MÜŞTERİ</small><b>${escapeEmailHtml(quote.customerSnapshot?.name || customer.name)}</b></div><div class="item"><small>REVİZYON</small><b>Rev.${String(quote.revision || 0).padStart(2, "0")}</b></div><div class="item"><small>KAYIT TARİHİ</small><b>${escapeEmailHtml(new Date(quote.createdAt).toLocaleString("tr-TR"))}</b></div><div class="item"><small>ÜRÜN SAYISI</small><b>${escapeEmailHtml(quote.pricedCount)} fiyatlı ürün</b></div></div><div class="pdf-actions"><a href="${pdfUrl}" target="_blank" rel="noopener">PDF'yi aç</a><a class="secondary" href="${pdfUrl}&download=1">PDF'yi indir</a></div><iframe class="pdf-frame" src="${pdfUrl}" title="Fiyat teklifi PDF önizlemesi"></iframe>` : ""}<div class="foot">Salt okunur, herkese açık belge doğrulaması · QR bağlantısını bilen kişiler belgeyi görüntüleyebilir.</div></main></body></html>`;
   res.writeHead(ok ? 200 : 404, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
   return res.end(html);
 }
@@ -7194,6 +7216,18 @@ async function handleOrderBoard(req, res, url, parts) {
     if (!html || html.length > 7_500_000) return send(res, 400, { error: "Fiyat teklifi PDF içeriği geçersiz." });
     try {
       const pdf = await renderOrderApprovalPdf(html);
+      const customerId = String(body.customerId || "").trim();
+      const quoteId = String(body.quoteId || "").trim();
+      if (customerId && quoteId) {
+        const customer = db.orderCustomers.find((item) => String(item.id) === customerId);
+        const quote = customer?.priceQuotes?.find((item) => String(item.id) === quoteId);
+        if (!quote) return send(res, 404, { error: "PDF'nin bağlanacağı fiyat teklifi bulunamadı." });
+        const pdfPath = publicPriceQuotePdfPath(quote);
+        await mkdir(PRICE_QUOTE_PDF_DIR, { recursive: true });
+        const temporary = `${pdfPath}.${randomUUID()}.tmp`;
+        await writeFile(temporary, pdf);
+        await rename(temporary, pdfPath);
+      }
       res.writeHead(200, {
         "content-type": "application/pdf",
         "content-length": pdf.length,
