@@ -6995,7 +6995,12 @@ async function handleOrderBoard(req, res, url, parts) {
   }
 
   if (req.method === "POST" && parts[1] === "customers" && !parts[2]) {
-    if (workflowRole !== "owner" && !hasPermission(req.authUser, "counterparties.manage")) return send(res, 403, { error: "Müştəri siyahısını dəyişmək icazəniz yoxdur." });
+    if (
+      workflowRole !== "owner" &&
+      !hasPermission(req.authUser, "counterparties.manage") &&
+      !hasPermission(req.authUser, "orders.create") &&
+      !hasPermission(req.authUser, "order_forms.edit")
+    ) return send(res, 403, { error: "Müşteri kaydetme yetkiniz yok." });
     const body = await parseBody(req);
     const name = String(body.name ?? "").trim();
     if (!name) return send(res, 400, { error: "Müştəri adı məcburidir." });
@@ -7092,7 +7097,12 @@ async function handleOrderBoard(req, res, url, parts) {
   }
 
   if (req.method === "PATCH" && parts[1] === "customers" && parts[2]) {
-    if (workflowRole !== "owner" && !hasPermission(req.authUser, "counterparties.manage")) return send(res, 403, { error: "Müştəri məlumatlarını dəyişmək icazəniz yoxdur." });
+    if (
+      workflowRole !== "owner" &&
+      !hasPermission(req.authUser, "counterparties.manage") &&
+      !hasPermission(req.authUser, "orders.create") &&
+      !hasPermission(req.authUser, "order_forms.edit")
+    ) return send(res, 403, { error: "Müşteri bilgilerini kaydetme yetkiniz yok." });
     const customer = db.orderCustomers.find((item) => String(item.id) === String(parts[2]));
     if (!customer) return notFound(res);
     const body = await parseBody(req);
@@ -13943,7 +13953,7 @@ async function handleApiRequest(req, res) {
         if (resource === "notification-control") required = ["employees.manage"];
         else if (resource === "notifications" && action === "history") required = ["employees.manage"];
         else if (resource === "catalog") required = ["products.view", "products.manage"];
-        else if (resource === "customers") required = ["counterparties.view", "counterparties.manage"];
+        else if (resource === "customers") required = ["counterparties.view", "counterparties.manage", "orders.create", "order_forms.edit"];
         else if (resource === "aliases") required = ["company.view", "company.manage"];
         else if (resource === "approval-forms") required = ["order_forms.view", "order_forms.edit", "order_forms.approve", "order_forms.reject_approved", "order_forms.delete_revision", "order_forms.export_manage"];
         else if (resource === "credit-usage") required = ["order_forms.view", "order_forms.edit", "order_forms.approve", "order_forms.reject_approved", "order_forms.delete_revision", "order_forms.export_manage"];
@@ -13959,7 +13969,12 @@ async function handleApiRequest(req, res) {
       else if (resource === "stock-documents") required = ["stock.adjust", "stock.writeoff", "stock.transfer", "stock.purchase", "stock.loan_purchase", "orders.create"];
       else if (resource === "catalog" && parts[4] === "stock-transaction") required = ["stock.adjust", "stock.writeoff", "stock.transfer", "stock.purchase", "stock.loan_purchase"];
       else if (resource === "catalog") required = ["products.manage"];
-      else if (resource === "customers") required = ["counterparties.manage"];
+      else if (resource === "customers") {
+        const customerAction = String(parts[3] || "");
+        required = req.method === "DELETE" || customerAction === "import"
+          ? ["counterparties.manage"]
+          : ["counterparties.manage", "orders.create", "order_forms.edit"];
+      }
       else if (resource === "aliases") required = ["company.manage"];
       else if (resource === "day") required = ["orders.days.manage"];
       else if (resource === "trash") required = ["trash.manage"];
