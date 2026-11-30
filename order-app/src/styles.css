@@ -14231,6 +14231,7 @@ textarea {
   border-radius: 7px;
   border: 1px solid #c7d2fe;
   background: linear-gradient(135deg, #eef2ff 0%, #f8fafc 100%);
+  margin-top: -10px;
 }
 
 .price-list-pdf-page .plp-ts-top {
@@ -14589,7 +14590,7 @@ textarea {
   gap: 1.4mm;
   flex: 0 0 auto;
   min-height: 0;
-  margin: 3mm 7mm 4mm;
+  margin: 3mm 10px 4mm;
   align-items: start;
 }
 
@@ -14626,6 +14627,44 @@ textarea {
   max-height: none;
   flex: 1 1 auto;
   border-radius: 9px;
+}
+
+.price-list-pdf-render-source {
+  position: fixed !important;
+  top: 0 !important;
+  left: -100000px !important;
+  width: 794px !important;
+  height: 1px !important;
+  overflow: hidden !important;
+  pointer-events: none !important;
+  opacity: 0 !important;
+}
+
+.price-quote-pdf-viewer { z-index: 2400; }
+.price-quote-viewer-layout {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid #dce2eb;
+  border-radius: 9px;
+  background: #f1f4f8;
+}
+.approval-pdf-viewer nav .price-quote-viewer-layout button {
+  min-height: 32px;
+  border: 0;
+  background: transparent;
+  padding: 5px 9px;
+}
+.approval-pdf-viewer nav .price-quote-viewer-layout button.active {
+  background: #5145e5;
+  color: #fff;
+  box-shadow: 0 2px 7px rgba(81,69,229,.2);
+}
+.customers-mobile-price-actions .is-danger {
+  border-color: #fecdd3 !important;
+  background: #fff1f2 !important;
+  color: #be123c !important;
 }
 
 .price-list-zoom-action .price-list-zoom-value {
@@ -14828,6 +14867,10 @@ textarea {
   .price-list-revision-viewer .price-list-fit-action span {
     display: none;
   }
+  .price-quote-viewer-layout { flex: 0 0 auto; }
+  .approval-pdf-viewer nav .price-quote-viewer-layout button { width: 34px; padding: 0; font-size: 0; }
+  .approval-pdf-viewer nav .price-quote-viewer-layout button:first-child::after { content: "K"; font-size: 11px; }
+  .approval-pdf-viewer nav .price-quote-viewer-layout button:last-child::after { content: "A"; font-size: 11px; }
 }
 
 .customers-quotes-workspace {

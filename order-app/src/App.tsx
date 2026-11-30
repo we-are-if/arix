@@ -80,6 +80,8 @@ type CustomerPriceQuoteRecord = {
   changes?: CustomerPriceQuoteChange[];
 };
 
+const ARIX_DOCUMENT_LOGO = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='112' fill='%23ffffff'/%3E%3Cpolygon points='120,400 205,104 300,104 215,400' fill='%2334d399'/%3E%3Cpath d='M276 208 390 322M390 208 276 322' fill='none' stroke='%234f7ddc' stroke-width='54' stroke-linecap='round'/%3E%3C/svg%3E";
+
 type Customer = {
   id: string;
   name: string;
@@ -10030,7 +10032,7 @@ function PriceListPdfDocumentPages({
                   </div>
                   <div className="approval-provider-block">
                     <div className="approval-brand-lockup">
-                      <AriXLogo className="approval-logo" />
+                      <img className="approval-logo" src={ARIX_DOCUMENT_LOGO} alt="AriX" />
                       <span>
                         <b>AriX Sipariş sistemi</b>
                         <small className="approval-arix-site">www.arix.az</small>
@@ -10283,7 +10285,8 @@ async function renderAndDownloadPriceListPdf(
   customerName: string,
   priceListPdfDate: string,
   quoteNumberSuffix?: string,
-  action: "download" | "share" | "print" = "download",
+  action: "download" | "share" | "print" | "cache" | "blob" = "download",
+  publicRecord?: { customerId: string; quoteId: string },
 ) {
   await document.fonts.ready;
   await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
@@ -10501,13 +10504,15 @@ async function renderAndDownloadPriceListPdf(
     method: "POST",
     credentials: "include",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ html }),
+    body: JSON.stringify({ html, customerId: publicRecord?.customerId, quoteId: publicRecord?.quoteId }),
   });
   if (!response.ok) {
     const payload = await response.json().catch(() => ({}));
     throw new Error(payload.error || "Fiyat teklifi PDF oluşturulamadı.");
   }
   const blob = await response.blob();
+  if (action === "cache") return;
+  if (action === "blob") return blob;
   const file = new File([blob], filename, { type: "application/pdf" });
   if (action === "share" && navigator.share && (!navigator.canShare || navigator.canShare({ files: [file] }))) {
     await navigator.share({ files: [file], title: filename });
@@ -10526,6 +10531,147 @@ async function renderAndDownloadPriceListPdf(
   anchor.click();
   anchor.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+function PriceQuotePdfViewer({
+  blob,
+  filename,
+  title,
+  subtitle,
+  layout,
+  busy,
+  error,
+  onLayoutChange,
+  onClose,
+}: {
+  blob: Blob | null;
+  filename: string;
+  title: string;
+  subtitle: string;
+  layout: PriceListLayoutVariant;
+  busy: boolean;
+  error: string;
+  onLayoutChange: (layout: PriceListLayoutVariant) => void;
+  onClose: () => void;
+}) {
+  const [pdfRendered, setPdfRendered] = useState(false);
+  const [zoom, setZoom] = useState(1);
+  const pagesRef = useRef<HTMLDivElement | null>(null);
+  const pinchRef = useRef<{ distance: number; zoom: number } | null>(null);
+  const nativeShare = Reflect.get(navigator, "share") as ((data: ShareData) => Promise<void>) | undefined;
+  const nativeCanShare = Reflect.get(navigator, "canShare") as ((data: ShareData) => boolean) | undefined;
+
+  useEffect(() => {
+    if (!blob || !pagesRef.current) return;
+    let cancelled = false;
+    const pages = pagesRef.current;
+    pages.replaceChildren();
+    setPdfRendered(false);
+    void (async () => {
+      try {
+        const pdfjs = await preloadPdfRenderer();
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        const pdfDocument = await pdfjs.getDocument({ data: bytes }).promise;
+        for (let pageNumber = 1; pageNumber <= pdfDocument.numPages && !cancelled; pageNumber += 1) {
+          const page = await pdfDocument.getPage(pageNumber);
+          const baseViewport = page.getViewport({ scale: 1 });
+          const availableWidth = pages.parentElement?.clientWidth || window.innerWidth;
+          const cssScale = Math.min(1400, Math.max(320, availableWidth)) / baseViewport.width;
+          const pixelRatio = Math.min(window.devicePixelRatio || 1, 3);
+          const viewport = page.getViewport({ scale: cssScale * pixelRatio });
+          const canvas = document.createElement("canvas");
+          canvas.className = "approval-pdf-page";
+          canvas.width = Math.ceil(viewport.width);
+          canvas.height = Math.ceil(viewport.height);
+          canvas.style.aspectRatio = `${baseViewport.width} / ${baseViewport.height}`;
+          const context = canvas.getContext("2d", { alpha: false });
+          if (!context) throw new Error("PDF sayfası çizilemedi.");
+          pages.appendChild(canvas);
+          await page.render({ canvas, canvasContext: context, viewport }).promise;
+          if (pageNumber === 1 && !cancelled) setPdfRendered(true);
+        }
+      } catch {
+        if (!cancelled) setPdfRendered(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+      pages.replaceChildren();
+    };
+  }, [blob]);
+
+  const touchDistance = (touches: { readonly [index: number]: { clientX: number; clientY: number } }) => {
+    const x = touches[0].clientX - touches[1].clientX;
+    const y = touches[0].clientY - touches[1].clientY;
+    return Math.hypot(x, y);
+  };
+  const download = () => {
+    if (!blob) return;
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = objectUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 0);
+  };
+  const share = async () => {
+    if (!blob || !nativeShare) return;
+    const file = new File([blob], filename, { type: "application/pdf" });
+    if (!nativeCanShare || nativeCanShare.call(navigator, { files: [file] })) {
+      await nativeShare.call(navigator, { title, files: [file] });
+    }
+  };
+  const print = () => {
+    if (!pdfRendered) return;
+    const cleanup = () => document.body.classList.remove("printing-pdf-viewer");
+    document.body.classList.add("printing-pdf-viewer");
+    window.addEventListener("afterprint", cleanup, { once: true });
+    void document.body.offsetHeight;
+    try {
+      window.print();
+    } finally {
+      window.setTimeout(cleanup, 2_000);
+    }
+  };
+
+  const content = (
+    <section className="approval-pdf-viewer price-quote-pdf-viewer" role="dialog" aria-modal="true" aria-label={`${title} PDF görüntüleyici`}>
+      <header>
+        <button type="button" onClick={onClose}><ArrowLeft aria-hidden="true" /><span>Geri</span></button>
+        <div><b>{title}</b><small>{subtitle}</small></div>
+        <nav>
+          <div className="price-quote-viewer-layout" role="group" aria-label="Belge görünümü">
+            <button type="button" className={layout === "classic" ? "active" : ""} onClick={() => onLayoutChange("classic")}>Klasik</button>
+            <button type="button" className={layout === "corporate" ? "active" : ""} onClick={() => onLayoutChange("corporate")}>AriX</button>
+          </div>
+          <button type="button" disabled={!pdfRendered} onClick={print}><Printer aria-hidden="true" /><span>Yazdır</span></button>
+          <button type="button" disabled={!blob} onClick={download}><Download aria-hidden="true" /><span>Kaydet</span></button>
+          {nativeShare && <button type="button" disabled={!blob} onClick={() => void share()}><Share2 aria-hidden="true" /><span>Paylaş</span></button>}
+        </nav>
+      </header>
+      <main
+        onTouchStart={(event) => {
+          if (event.touches.length === 2) pinchRef.current = { distance: touchDistance(event.touches), zoom };
+        }}
+        onTouchMove={(event) => {
+          if (event.touches.length !== 2 || !pinchRef.current) return;
+          event.preventDefault();
+          const next = pinchRef.current.zoom * (touchDistance(event.touches) / pinchRef.current.distance);
+          setZoom(Math.min(3.5, Math.max(0.75, next)));
+        }}
+        onTouchEnd={(event) => {
+          if (event.touches.length < 2) pinchRef.current = null;
+        }}
+      >
+        {error && <p className="form-error">{error}</p>}
+        {!error && (busy || !pdfRendered) && <div className="orders-loading-state"><span />Belge açılıyor…</div>}
+        <div className={`approval-pdf-canvas-stage ${pdfRendered ? "is-ready" : ""}`} style={{ width: `${zoom * 100}%` }} ref={pagesRef} aria-label={filename} />
+      </main>
+    </section>
+  );
+  return typeof document !== "undefined" ? createPortal(content, document.body) : content;
 }
 
 function CustomersManagementPage({
@@ -10604,6 +10750,9 @@ function CustomersManagementPage({
   const [customerAddressLine2Draft, setCustomerAddressLine2Draft] = useState("");
   const [priceListPdfOpen, setPriceListPdfOpen] = useState(false);
   const [priceListPreviewZoom, setPriceListPreviewZoom] = useState(1);
+  const [priceQuotePreviewBlob, setPriceQuotePreviewBlob] = useState<Blob | null>(null);
+  const [priceQuotePreviewBusy, setPriceQuotePreviewBusy] = useState(false);
+  const [priceQuotePreviewError, setPriceQuotePreviewError] = useState("");
   const [priceListPdfLayout, setPriceListPdfLayout] = useState<PriceListLayoutVariant>("classic");
   const [priceListPdfSource, setPriceListPdfSource] = useState<"DEPO" | "ANTREPO_TRANSIT">("DEPO");
   const [priceListPdfCurrency, setPriceListPdfCurrency] = useState<"USD" | "EUR" | "TRY">("USD");
@@ -10816,6 +10965,17 @@ function CustomersManagementPage({
     } finally {
       setBusy(false);
     }
+  };
+
+  const discardCustomerPriceDraft = () => {
+    if (!selectedCustomer || draftChangeCount === 0) return;
+    if (!window.confirm("Kaydedilmemiş fiyat değişiklikleri silinsin mi? Kayıtlı fiyatlar korunacak.")) return;
+    const savedDepo = selectedCustomer.priceLists?.DEPO ?? selectedCustomer.prices ?? {};
+    const savedAntrepo = selectedCustomer.priceLists?.ANTREPO_TRANSIT ?? {};
+    setCustomerPriceDraft(Object.fromEntries(Object.entries(savedDepo).map(([code, price]) => [code, String(price)])));
+    setCustomerAntrepoPriceDraft(Object.fromEntries(Object.entries(savedAntrepo).map(([code, price]) => [code, String(price)])));
+    setSuccess("Kaydedilmemiş fiyat taslağı silindi; kayıtlı fiyatlar geri yüklendi.");
+    setError("");
   };
 
   const handleAddCustomer = async (e: React.FormEvent) => {
@@ -11123,7 +11283,7 @@ function CustomersManagementPage({
     return buildPriceListColumnsFromPrices(products, pdfDraft);
   }, [products, selectedCustomer, selectedQuoteRecord, priceListPdfSource, customerPriceDraft, customerAntrepoPriceDraft]);
 
-  const savePriceQuoteSnapshot = async (noteText?: string): Promise<CustomerPriceQuoteRecord | null> => {
+  const savePriceQuoteSnapshot = async (noteText?: string, cachePublicPdf = true): Promise<CustomerPriceQuoteRecord | null> => {
     if (!selectedCustomer || selectedCustomer.id.startsWith("cp-")) return null;
     const rawDraft = selectedCustomer.customerType === "foreign" && priceListPdfSource === "ANTREPO_TRANSIT"
       ? customerAntrepoPriceDraft
@@ -11157,9 +11317,20 @@ function CustomersManagementPage({
         }),
       },
     );
+    const createdQuote = saved?.quote ?? null;
+    if (cachePublicPdf && createdQuote && priceListPdfStageRef.current) {
+      await renderAndDownloadPriceListPdf(
+        priceListPdfStageRef.current,
+        createdQuote.customerSnapshot?.name || customerNameDraft || selectedCustomer.name || "Musteri",
+        createdQuote.date || priceListPdfDate,
+        createdQuote.quoteNumber,
+        "cache",
+        { customerId: selectedCustomer.id, quoteId: createdQuote.id },
+      );
+    }
     setQuoteNoteDraft("");
     await onReload();
-    return saved?.quote ?? null;
+    return createdQuote;
   };
 
   const downloadPriceListPdf = async (
@@ -11172,11 +11343,13 @@ function CustomersManagementPage({
     setError("");
     try {
       const targetRecord = recordOverride ?? selectedQuoteRecord;
+      let recordForPdf = targetRecord;
       let quoteNum = targetRecord?.quoteNumber || nextRevisionPreviewNumber;
       if (!targetRecord && !selectedCustomer.id.startsWith("cp-") && canEditCustomers) {
-        const created = await savePriceQuoteSnapshot();
+        const created = await savePriceQuoteSnapshot(undefined, false);
         if (created?.quoteNumber) {
           quoteNum = created.quoteNumber;
+          recordForPdf = created;
         }
       }
       await renderAndDownloadPriceListPdf(
@@ -11185,6 +11358,9 @@ function CustomersManagementPage({
         targetRecord?.date || priceListPdfDate,
         quoteNum,
         action,
+        recordForPdf
+          ? { customerId: selectedCustomer.id, quoteId: recordForPdf.id }
+          : undefined,
       );
       if (!targetRecord) {
         setSuccess(`${quoteNum} numaralı fiyat teklifi kaydedildi ve PDF indirildi.`);
@@ -11195,6 +11371,47 @@ function CustomersManagementPage({
       setPriceListPdfBusy(false);
     }
   };
+
+  useEffect(() => {
+    if (!priceListPdfOpen || !selectedQuoteRecord || !selectedCustomer) {
+      setPriceQuotePreviewBlob(null);
+      setPriceQuotePreviewError("");
+      return;
+    }
+    let cancelled = false;
+    setPriceQuotePreviewBusy(true);
+    setPriceQuotePreviewError("");
+    const firstFrame = window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        const stage = priceListPdfStageRef.current;
+        if (!stage) {
+          if (!cancelled) {
+            setPriceQuotePreviewError("PDF önizleme alanı hazırlanamadı.");
+            setPriceQuotePreviewBusy(false);
+          }
+          return;
+        }
+        void renderAndDownloadPriceListPdf(
+          stage,
+          selectedQuoteRecord.customerSnapshot?.name || customerNameDraft || selectedCustomer.name || "Musteri",
+          selectedQuoteRecord.date || priceListPdfDate,
+          selectedQuoteRecord.quoteNumber,
+          "blob",
+          { customerId: selectedCustomer.id, quoteId: selectedQuoteRecord.id },
+        ).then((result) => {
+          if (!cancelled && result instanceof Blob) setPriceQuotePreviewBlob(result);
+        }).catch((cause) => {
+          if (!cancelled) setPriceQuotePreviewError(cause instanceof Error ? cause.message : "PDF önizlemesi oluşturulamadı.");
+        }).finally(() => {
+          if (!cancelled) setPriceQuotePreviewBusy(false);
+        });
+      });
+    });
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(firstFrame);
+    };
+  }, [priceListPdfOpen, selectedQuoteRecord?.id, priceListPdfLayout]);
 
   const customerHistoryOrders = useMemo(() => {
     if (!selectedCustomer) return [];
@@ -11505,6 +11722,12 @@ function CustomersManagementPage({
                     <button type="button" className="secondary" disabled={busy || draftChangeCount === 0} onClick={() => void saveCustomerPrices()}>
                       <Check size={15} aria-hidden="true" />
                       <span>{busy ? "Kaydediliyor…" : "Taslağı kaydet"}</span>
+                    </button>
+                  )}
+                  {canEditCustomers && draftChangeCount > 0 && (
+                    <button type="button" className="secondary is-danger" disabled={busy} onClick={discardCustomerPriceDraft}>
+                      <Trash2 size={15} aria-hidden="true" />
+                      <span>Taslağı sil</span>
                     </button>
                   )}
                   <button
@@ -12252,46 +12475,20 @@ function CustomersManagementPage({
           className={`price-list-pdf-modal ${selectedQuoteRecord ? "price-list-revision-viewer" : ""}`}
         >
           {selectedQuoteRecord ? (
-            <div className="price-list-pdf-controls price-list-pdf-readonly-bar">
-              <div className="price-list-layout-switch" role="group" aria-label="Belge görünümü">
-                <button
-                  type="button"
-                  className={`price-list-layout-btn ${priceListPdfLayout === "classic" ? "active" : ""}`}
-                  onClick={() => setPriceListPdfLayout("classic")}
-                >
-                  Klasik
-                </button>
-                <button
-                  type="button"
-                  className={`price-list-layout-btn ${priceListPdfLayout === "corporate" ? "active" : ""}`}
-                  onClick={() => setPriceListPdfLayout("corporate")}
-                >
-                  AriX Kurumsal
-                </button>
-              </div>
-              <div className="price-list-pdf-readonly-actions">
-                <button type="button" className="secondary price-list-zoom-action" onClick={() => setPriceListPreviewZoom((value) => Math.max(0.35, Number((value - 0.1).toFixed(2))))} aria-label="Uzaklaştır">
-                  <span aria-hidden="true">−</span><span className="price-list-zoom-label">Uzaklaştır</span>
-                </button>
-                <button type="button" className="secondary price-list-zoom-action" onClick={() => setPriceListPreviewZoom((value) => Math.min(2, Number((value + 0.1).toFixed(2))))} aria-label="Yakınlaştır">
-                  <span className="price-list-zoom-value">%{Math.round(priceListPreviewZoom * 100)}</span><span className="price-list-zoom-label">Yakınlaştır</span>
-                </button>
-                <button type="button" className="secondary price-list-fit-action" onClick={fitPriceListPreview} aria-label="Ekrana sığdır">
-                  <Maximize2 aria-hidden="true" /><span>Ekrana sığdır</span>
-                </button>
-                {typeof navigator !== "undefined" && Boolean(navigator.share) && (
-                  <button type="button" className="secondary" disabled={priceListPdfBusy} onClick={() => void downloadPriceListPdf(selectedQuoteRecord, "share")}>
-                    <Share2 aria-hidden="true" /> <span>Paylaş</span>
-                  </button>
-                )}
-                <button type="button" className="secondary" disabled={priceListPdfBusy} onClick={() => void downloadPriceListPdf(selectedQuoteRecord, "print")}>
-                  <Printer aria-hidden="true" /> <span>Yazdır</span>
-                </button>
-                <button type="button" className="primary" disabled={priceListPdfBusy} onClick={() => void downloadPriceListPdf(selectedQuoteRecord)}>
-                  <Download aria-hidden="true" /> <span>{priceListPdfBusy ? "Hazırlanıyor…" : "PDF indir"}</span>
-                </button>
-              </div>
-            </div>
+            <PriceQuotePdfViewer
+              blob={priceQuotePreviewBlob}
+              filename={`AriX_Fiyat_Teklifi_${selectedQuoteRecord.quoteNumber}.pdf`}
+              title={selectedQuoteRecord.quoteNumber}
+              subtitle={`${selectedQuoteRecord.customerSnapshot?.name || customerNameDraft || selectedCustomer.name} · ${selectedQuoteRecord.date}`}
+              layout={priceListPdfLayout}
+              busy={priceQuotePreviewBusy}
+              error={priceQuotePreviewError}
+              onLayoutChange={setPriceListPdfLayout}
+              onClose={() => {
+                setPriceListPdfOpen(false);
+                setSelectedQuoteId("");
+              }}
+            />
           ) : <div className="price-list-pdf-controls">
             <div className="price-list-layout-field">
               <span>Belge görünümü</span>
@@ -12375,7 +12572,7 @@ function CustomersManagementPage({
             </div>
             <textarea rows={3} value={priceListPdfTerms} onChange={(e) => setPriceListPdfTerms(e.target.value)} />
           </div>}
-          <div className="price-list-pdf-preview-scroll" ref={priceListPdfViewportRef}>
+          <div className={`price-list-pdf-preview-scroll ${selectedQuoteRecord ? "price-list-pdf-render-source" : ""}`} ref={priceListPdfViewportRef}>
             <div className="price-list-pdf-zoom-layer" style={selectedQuoteRecord ? ({ zoom: priceListPreviewZoom } as React.CSSProperties) : undefined}>
               <PriceListPdfDocumentPages
               stageRef={priceListPdfStageRef}
