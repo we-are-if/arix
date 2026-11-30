@@ -13634,7 +13634,7 @@ textarea {
 .price-list-pdf-controls {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
+  align-items: flex-start;
   gap: 10px;
   margin-bottom: 10px;
   padding: 12px;
@@ -13643,7 +13643,9 @@ textarea {
   background: #f8fafc;
 }
 
-.price-list-pdf-controls label {
+.price-list-pdf-controls label,
+.price-list-pdf-controls .price-list-layout-field,
+.price-list-pdf-controls .price-list-control-field {
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -13651,12 +13653,20 @@ textarea {
   font-weight: 700;
 }
 
+.price-list-pdf-controls select,
+.price-list-pdf-controls input,
+.price-list-pdf-controls .price-list-layout-switch,
+.price-list-pdf-controls .price-list-terms-trigger {
+  box-sizing: border-box;
+  height: 50px;
+  min-height: 50px;
+}
+
 .price-list-terms-trigger {
   display: inline-grid !important;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
-  min-height: 50px;
   padding: 7px 11px !important;
   text-align: left;
 }
@@ -14947,13 +14957,11 @@ textarea {
     flex: 1 1 0;
     min-width: 0;
   }
-  .price-list-pdf-controls > button.primary,
-  .price-list-pdf-controls > button.secondary {
-    width: 100%;
-    justify-content: center;
+  .price-list-pdf-controls .price-list-terms-control {
+    grid-column: 1 / -1;
   }
   .price-list-pdf-controls .price-list-terms-trigger {
-    grid-column: 1 / -1;
+    width: 100%;
     justify-content: initial;
   }
   .price-list-draft-toolbar {

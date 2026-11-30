@@ -12567,14 +12567,17 @@ function CustomersManagementPage({
               <span>Teklif tarihi</span>
               <input type="date" value={priceListPdfDate} onChange={(e) => setPriceListPdfDate(e.target.value)} />
             </label>
-            <button type="button" className="secondary price-list-terms-trigger" onClick={() => setPriceListTermsDialogOpen(true)}>
-              <NotepadText size={16} aria-hidden="true" />
-              <span>
-                <b>Genel koşullar</b>
-                <small>{PRICE_LIST_TERMS_LANGUAGES.find((item) => item.code === priceListPdfTermsLang)?.label || "Türkçe"}</small>
-              </span>
-              <ChevronDown size={15} aria-hidden="true" />
-            </button>
+            <div className="price-list-control-field price-list-terms-control">
+              <span>Belge koşulları</span>
+              <button type="button" className="secondary price-list-terms-trigger" onClick={() => setPriceListTermsDialogOpen(true)}>
+                <NotepadText size={16} aria-hidden="true" />
+                <span>
+                  <b>Genel koşullar</b>
+                  <small>{PRICE_LIST_TERMS_LANGUAGES.find((item) => item.code === priceListPdfTermsLang)?.label || "Türkçe"}</small>
+                </span>
+                <ChevronDown size={15} aria-hidden="true" />
+              </button>
+            </div>
           </div>}
           {!selectedQuoteRecord && (
             <div className="price-list-draft-toolbar">
