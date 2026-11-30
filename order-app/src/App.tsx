@@ -64,6 +64,7 @@ type CustomerPriceQuoteRecord = {
   termsLanguage: "tr" | "en" | "az" | "ru";
   termsText: string;
   layoutVariant?: "classic" | "corporate";
+  includeStamp?: boolean;
   note?: string;
   pricedCount: number;
   prices: Record<string, number>;
@@ -9917,6 +9918,7 @@ function PriceListPdfDocumentPages({
   priceListColumns,
   quoteNumberOverride,
   layoutVariant = "classic",
+  includeStamp = true,
   timestampOverride,
   recordedByOverride,
 }: {
@@ -9939,6 +9941,7 @@ function PriceListPdfDocumentPages({
   priceListColumns: Array<Array<PriceListColumnGroup>>;
   quoteNumberOverride?: string;
   layoutVariant?: PriceListLayoutVariant;
+  includeStamp?: boolean;
   timestampOverride?: string;
   recordedByOverride?: string;
 }) {
@@ -10194,7 +10197,7 @@ function PriceListPdfDocumentPages({
 
             {isLastPage && (
               isCorporate ? (
-                <div className="plp-corporate-tail">
+                <div className={`plp-corporate-tail ${includeStamp ? "" : "without-stamp"}`}>
                   <div className="approval-general-terms approval-general-terms-main plp-corporate-terms-box">
                     <div className="approval-condition-heading">
                       <ApprovalIcon kind="terms" />
@@ -10216,7 +10219,7 @@ function PriceListPdfDocumentPages({
                     </div>
                   </div>
 
-                  <div className="approval-commercial-panel approval-commercial-stamp-panel plp-corporate-stamp-panel">
+                  {includeStamp && <div className="approval-commercial-panel approval-commercial-stamp-panel plp-corporate-stamp-panel">
                     <div className="approval-commercial-stamp">
                       <div className="approval-condition-heading">
                         <ApprovalIcon kind="company" />
@@ -10235,7 +10238,7 @@ function PriceListPdfDocumentPages({
                         </div>
                       )}
                     </div>
-                  </div>
+                  </div>}
                 </div>
               ) : (
                 <div className="approval-bottom-grid plp-bottom-grid">
@@ -10754,6 +10757,7 @@ function CustomersManagementPage({
   const [priceQuotePreviewBusy, setPriceQuotePreviewBusy] = useState(false);
   const [priceQuotePreviewError, setPriceQuotePreviewError] = useState("");
   const [priceListPdfLayout, setPriceListPdfLayout] = useState<PriceListLayoutVariant>("classic");
+  const [priceListPdfIncludeStamp, setPriceListPdfIncludeStamp] = useState(true);
   const [priceListPdfSource, setPriceListPdfSource] = useState<"DEPO" | "ANTREPO_TRANSIT">("DEPO");
   const [priceListPdfCurrency, setPriceListPdfCurrency] = useState<"USD" | "EUR" | "TRY">("USD");
   const [priceListPdfDate, setPriceListPdfDate] = useState(() => new Date().toISOString().slice(0, 10));
@@ -11251,6 +11255,7 @@ function CustomersManagementPage({
   const effectivePdfTermsLang = selectedQuoteRecord ? selectedQuoteRecord.termsLanguage : priceListPdfTermsLang;
   const effectivePdfTerms = selectedQuoteRecord ? selectedQuoteRecord.termsText : priceListPdfTerms;
   const effectivePdfLayout: PriceListLayoutVariant = priceListPdfLayout;
+  const effectivePdfIncludeStamp = selectedQuoteRecord ? selectedQuoteRecord.includeStamp !== false : priceListPdfIncludeStamp;
 
   const fitPriceListPreview = useCallback(() => {
     const viewportWidth = priceListPdfViewportRef.current?.clientWidth ?? 794;
@@ -11303,6 +11308,7 @@ function CustomersManagementPage({
           termsLanguage: priceListPdfTermsLang,
           termsText: priceListPdfTerms,
           layoutVariant: priceListPdfLayout,
+          includeStamp: priceListPdfIncludeStamp,
           date: priceListPdfDate,
           note: (noteText ?? quoteNoteDraft).trim(),
           prices: snapshotPrices,
@@ -12080,6 +12086,7 @@ function CustomersManagementPage({
                               <span>{qItem.currency}/m²</span>
                               <span>{langLabel}</span>
                               <span>{qItem.layoutVariant === "corporate" ? "AriX Kurumsal" : "Klasik Kartela"}</span>
+                              {qItem.layoutVariant === "corporate" && <span>{qItem.includeStamp === false ? "Kaşesiz" : "Kaşeli"}</span>}
                               {changeCount > 0 && (
                                 <em className="quote-change-pill">{changeCount} fiyat farkı</em>
                               )}
@@ -12323,6 +12330,7 @@ function CustomersManagementPage({
                         priceListColumns={priceListColumns}
                         quoteNumberOverride={selectedQuoteRecord?.quoteNumber || nextRevisionPreviewNumber}
                         layoutVariant={effectivePdfLayout}
+                        includeStamp={effectivePdfIncludeStamp}
                         timestampOverride={selectedQuoteRecord?.createdAt}
                         recordedByOverride={selectedQuoteRecord?.customerSnapshot?.salesRepresentative || selectedQuoteRecord?.createdBy || customerSalesRepresentativeDraft || session.name}
                       />
@@ -12505,10 +12513,19 @@ function CustomersManagementPage({
                   className={`price-list-layout-btn ${priceListPdfLayout === "corporate" ? "active" : ""}`}
                   onClick={() => setPriceListPdfLayout("corporate")}
                 >
-                  2. AriX Kurumsal (Kaşeli & Zaman Damgalı)
+                  2. AriX Kurumsal
                 </button>
               </div>
             </div>
+            {priceListPdfLayout === "corporate" && (
+              <label className="price-list-stamp-choice">
+                <span>Şirket kaşesi</span>
+                <select value={priceListPdfIncludeStamp ? "with" : "without"} onChange={(event) => setPriceListPdfIncludeStamp(event.target.value === "with")}>
+                  <option value="with">Kaşeli</option>
+                  <option value="without">Kaşesiz</option>
+                </select>
+              </label>
+            )}
             {selectedCustomer.customerType === "foreign" && (
               <label>
                 <span>Fiyat listesi</span>
@@ -12594,6 +12611,7 @@ function CustomersManagementPage({
               priceListColumns={priceListColumns}
               quoteNumberOverride={selectedQuoteRecord?.quoteNumber || nextRevisionPreviewNumber}
               layoutVariant={effectivePdfLayout}
+              includeStamp={effectivePdfIncludeStamp}
               timestampOverride={selectedQuoteRecord?.createdAt}
               recordedByOverride={selectedQuoteRecord?.customerSnapshot?.salesRepresentative || selectedQuoteRecord?.createdBy || customerSalesRepresentativeDraft || session.name}
               />
