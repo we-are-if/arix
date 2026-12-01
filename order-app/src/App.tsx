@@ -8558,7 +8558,7 @@ function ApprovalFormsPage({
               const submittedAt = approvalSubmittedAt(form);
               const waitLevel = submittedAt ? approvalWaitLevel(submittedAt, nowTick) : "";
               return (
-                <div className="approval-form-row" key={order.id} role="button" tabIndex={0} onMouseEnter={() => {
+                <div className={`approval-form-row ${openVersionsId === order.id ? "has-version-menu" : ""}`} key={order.id} role="button" tabIndex={0} onMouseEnter={() => {
                   if (!offer && versions.length === 1 && versions[0].isCurrent) prefetchOrderPdf({ ...order, approvalForm: versions[0].form });
                 }} onClick={() => {
                   if (offer) { setShowingOffer(offer); return; }
@@ -8571,9 +8571,8 @@ function ApprovalFormsPage({
                   if (versions.length === 1) { onShowPdf(order, versions[0]); return; }
                   setOpenVersionsId((current) => current === order.id ? "" : order.id);
                 }}>
-                  <span className="approval-form-show-control" onClick={(event) => event.stopPropagation()}>
-                    {openVersionsId === order.id && versions.length > 1 && (
-                      <span className="approval-version-menu" role="menu">
+                  {openVersionsId === order.id && versions.length > 1 && (
+                      <span className="approval-version-menu" role="menu" onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}>
                         {versions.map((revision) => {
                           const documentName = revision.documentType === "commercial_invoice" ? "Commercial" : revision.documentType === "packing_list" ? "Packing List" : revision.documentType === "proforma" ? "Proforma" : "Sipariş formu";
                           const documentNumber = versionDisplayNumbers.get(revision.id) || approvalFormRevisionNumber(revision);
@@ -8598,8 +8597,7 @@ function ApprovalFormsPage({
                           );
                         })}
                       </span>
-                    )}
-                  </span>
+                  )}
                   <span className={`approval-form-state ${offer ? `customer-${offer.status}` : form.status}`} title={offer?.rejectionReason || (form.status === "approved" ? "Onaylandı" : form.status === "rejected" ? `Reddedildi: ${form.rejectionReason || "Sebep belirtilmedi"}` : (form.submittedForApproval ? "Onay bekliyor" : "Taslak"))}>
                     <i>{form.status === "approved" ? <Check /> : null}</i>
                     <b>{offer ? (offer.status === "draft" ? "Taslak teklif" : offer.status === "sent" ? <>Müşteriye<br />gönderildi</> : offer.status === "rejected" ? <>Müşteri<br />reddetti</> : <>Müşteri<br />onayladı</>) : (form.status === "approved" ? "Onaylandı" : form.status === "rejected" ? "Reddedildi" : (form.submittedForApproval ? "Onay bekliyor" : "Taslak"))}</b>
@@ -8611,7 +8609,7 @@ function ApprovalFormsPage({
                     {isUlkuPrintView && form.status === "approved" && <button type="button" disabled={printStatusBusyId === order.id} className={`approval-form-print-marker ${form.printedByCurrentUser ? "is-printed" : ""}`} title={form.printedByCurrentUser ? `Yazdırıldı${form.printedAtForCurrentUser ? ` · ${new Date(form.printedAtForCurrentUser).toLocaleString("tr-TR")}` : ""}. İşareti kaldırmak için tıklayın.` : "Yazdırılmadı. Yazdırıldı olarak işaretlemek için tıklayın."} aria-label={form.printedByCurrentUser ? "Yazdırıldı işaretini kaldır" : "Yazdırıldı olarak işaretle"} onClick={(event) => { event.stopPropagation(); void togglePrinted(order); }}><Printer aria-hidden="true" /></button>}
                   </span>
                   <div className="approval-form-open">
-                    <span><b>{form.number}</b><small>{offer ? "Teklif formu" : `${order.number}${order.mergedIntoOrderNumber ? ` · Birleştirme öncesi → ${order.mergedIntoOrderNumber}` : order.mergeUndoneAt ? " · Birleştirme geri alındı · Geçmiş belge" : ""}`}</small></span>
+                    <span className="approval-form-document-cell"><b>{form.number}</b><small><span>{offer ? "Teklif formu" : `${order.number}${order.mergedIntoOrderNumber ? ` · Birleştirme öncesi → ${order.mergedIntoOrderNumber}` : order.mergeUndoneAt ? " · Birleştirme geri alındı · Geçmiş belge" : ""}`}</span>{form.updatedAt && <time className="approval-form-mobile-time" dateTime={form.updatedAt}>{new Date(form.updatedAt).toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" })}</time>}</small></span>
                     <span className="approval-form-total"><b>{formatMoney(approvalTotals(form).total, form.currency)}</b><small>Form toplamı</small></span>
                     <span><b>{form.customerName || order.customerName}</b><small>{form.customerContact || "Müşteri yetkilisi belirtilmedi"}</small></span>
                     <span><b>{form.salesRepresentative || "Atanmadı"}</b><small>{form.updatedBy ? `Son işlem: ${form.updatedBy}` : ""}</small></span>
