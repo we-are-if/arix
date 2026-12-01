@@ -1521,6 +1521,19 @@ textarea {
 .approval-version-menu em.approved { background:#e8f7f2; color:#087653; }
 .approval-version-menu em.rejected { background:#fff1f3; color:#bd3448; }
 .approval-version-menu em.missing { background:#f0f2f5; color:#7c8799; }
+.modal.approval-versions-modal { width:min(520px,calc(100vw - 24px)); }
+.approval-version-dialog { display:grid; max-height:min(520px,calc(100vh - 190px)); overflow:auto; padding:4px; }
+.approval-version-dialog .approval-version-menu-item { min-width:0; }
+.approval-version-dialog .approval-version-open { min-height:58px; }
+.approval-version-dialog .approval-version-open > span:nth-child(2) { display:grid; min-width:0; gap:3px; }
+.approval-version-dialog .approval-version-open b,
+.approval-version-dialog .approval-version-open small { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.approval-version-dialog .approval-version-open b { font-size:12px; }
+.approval-version-dialog .approval-version-open small { color:#748096; font-size:10px; }
+.approval-version-dialog .approval-version-open em { border-radius:6px; background:#fff5df; padding:4px 6px; color:#946c16; font-size:9px; font-style:normal; font-weight:800; white-space:nowrap; }
+.approval-version-dialog .approval-version-open em.approved { background:#e8f7f2; color:#087653; }
+.approval-version-dialog .approval-version-open em.rejected { background:#fff1f3; color:#bd3448; }
+.approval-version-dialog .approval-version-open em.missing { background:#f0f2f5; color:#7c8799; }
 .approval-version-state { display:grid; width:30px; height:30px; place-items:center; border:1.5px solid #d5a443; border-radius:50%; color:#a56f09; }
 .approval-version-state > svg { width:15px; height:15px; stroke-width:3; }
 .approval-version-state > span { width:7px; height:7px; border-radius:50%; background:currentColor; }
@@ -1539,6 +1552,12 @@ textarea {
 .theme-dark .approval-version-menu em.rejected { background:#351e25; color:#ff9baa; }
 .theme-dark .approval-version-menu em.missing { background:#252e40; color:#aab4c5; }
 .theme-dark .approval-version-state.missing { border-color:#465166; background:#252e40; color:#aab4c5; }
+.theme-dark .approval-version-dialog .approval-version-open { color:#edf1f8; }
+.theme-dark .approval-version-dialog .approval-version-open:hover { background:#25243e; }
+.theme-dark .approval-version-dialog .approval-version-menu-item { border-color:#30394a; }
+.theme-dark .approval-version-dialog .approval-version-open em.approved { background:#17271f; color:#7ce0bd; }
+.theme-dark .approval-version-dialog .approval-version-open em.rejected { background:#351e25; color:#ff9baa; }
+.theme-dark .approval-version-dialog .approval-version-open em.missing { background:#252e40; color:#aab4c5; }
 .theme-dark .approval-forms-page, .theme-dark .approval-forms-empty { border-color:#30394a; background:#171d2a; }
 .theme-dark .approval-forms-page > header, .theme-dark .approval-form-row { border-color:#30394a; background:#171d2a; }
 .theme-dark .approval-forms-table-head { background:#111827; }

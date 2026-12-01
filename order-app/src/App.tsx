@@ -8649,12 +8649,6 @@ function ApprovalFormsPage({
       setRevisionDeleteBusyId("");
     }
   };
-  useEffect(() => {
-    if (!openVersionsId) return;
-    const close = () => setOpenVersionsId("");
-    document.addEventListener("click", close);
-    return () => document.removeEventListener("click", close);
-  }, [openVersionsId]);
   const togglePrinted = async (order: Order) => {
     if (!order.approvalForm || printStatusBusyId) return;
     setPrintStatusBusyId(order.id);
@@ -8787,6 +8781,9 @@ function ApprovalFormsPage({
     else result.push({ date: key, orders: [order] });
     return result;
   }, []);
+  const openVersionOrder = visibleOrders.find((order) => order.id === openVersionsId);
+  const openVersionEntries = openVersionOrder?.approvalForm ? approvalFormRevisionEntries(openVersionOrder.approvalForm) : [];
+  const openVersionDisplayNumbers = approvalFormVersionDisplayNumbers(openVersionEntries);
   return (
     <section className="approval-forms-page">
       <header className="approval-forms-toolbar">
@@ -8889,7 +8886,6 @@ function ApprovalFormsPage({
               const form = order.approvalForm!;
               const offer = order.id.startsWith("offer-") ? offers.find((item) => item.id === order.id.slice("offer-".length)) : undefined;
               const versions = approvalFormRevisionEntries(form);
-              const versionDisplayNumbers = approvalFormVersionDisplayNumbers(versions);
               const submittedAt = approvalSubmittedAt(form);
               const waitLevel = submittedAt ? approvalWaitLevel(submittedAt, nowTick) : "";
               return (
@@ -8906,33 +8902,6 @@ function ApprovalFormsPage({
                   if (versions.length === 1) { onShowPdf(order, versions[0]); return; }
                   setOpenVersionsId((current) => current === order.id ? "" : order.id);
                 }}>
-                  {openVersionsId === order.id && versions.length > 1 && (
-                      <span className="approval-version-menu" role="menu" onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}>
-                        {versions.map((revision) => {
-                          const documentName = revision.documentType === "commercial_invoice" ? "Commercial" : revision.documentType === "packing_list" ? "Packing List" : revision.documentType === "proforma" ? "Proforma" : "Sipariş formu";
-                          const documentNumber = versionDisplayNumbers.get(revision.id) || approvalFormRevisionNumber(revision);
-                          return (
-                            <span className="approval-version-menu-item" key={revision.id}>
-                              <button className="approval-version-open" type="button" role="menuitem" onClick={() => { setOpenVersionsId(""); onShowPdf(order, revision); }}>
-                                <span className={`approval-version-state ${revision.status} ${revision.isMissing ? "missing" : ""}`}>
-                                  {revision.isMissing ? <FileText aria-hidden="true" /> : revision.status === "approved" ? <Check aria-hidden="true" /> : revision.status === "rejected" ? <X aria-hidden="true" /> : <span />}
-                                </span>
-                                <span><b>{documentNumber}</b><small>{revision.isBackup || revision.reason === "Yedek Proforma" ? "Yedek Proforma" : revision.reason?.startsWith("Teklif formu") ? revision.reason : revision.sourceOrderId ? `Birleştirme öncesi · ${revision.sourceOrderNumber}` : `${documentName}${revision.isCurrent ? " · Güncel" : " · Geçmiş sürüm"}`} · {new Date(revision.createdAt).toLocaleString("tr-TR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" })}</small></span>
-                                <em className={revision.isMissing ? "missing" : revision.status}>{revision.isMissing ? "Hazırlanmadı" : (revision.isBackup || revision.reason === "Yedek Proforma") ? "Yedek" : revision.status === "approved" ? (revision.isCurrent ? "Onaylı" : "Eski onay") : revision.status === "rejected" ? "Ret" : "Bekliyor"}</em>
-                              </button>
-                              {canDeleteRevisions && !revision.isCurrent && !revision.isMissing && !revision.sourceOrderId && <button
-                                type="button"
-                                className="approval-version-delete"
-                                disabled={revisionDeleteBusyId === revision.id}
-                                title="Eski sürümü sil"
-                                aria-label={`${documentNumber} eski sürümünü sil`}
-                                onClick={() => void deleteRevision(order, revision)}
-                              ><Trash2 aria-hidden="true" /></button>}
-                            </span>
-                          );
-                        })}
-                      </span>
-                  )}
                   {form.updatedAt && <time className="approval-form-mobile-time" dateTime={form.updatedAt}>{new Date(form.updatedAt).toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" })}</time>}
                   <span className={`approval-form-state ${offer ? `customer-${offer.status}` : form.status}`} title={offer?.rejectionReason || (form.status === "approved" ? "Onaylandı" : form.status === "rejected" ? `Reddedildi: ${form.rejectionReason || "Sebep belirtilmedi"}` : (form.submittedForApproval ? "Onay bekliyor" : "Taslak"))}>
                     <i>{form.status === "approved" ? <Check /> : null}</i>
@@ -8960,6 +8929,36 @@ function ApprovalFormsPage({
         ))}
         {!groups.length && <div className="approval-forms-search-empty"><Search aria-hidden="true" /><b>Sonuç bulunamadı</b><span>“{search}” ile eşleşen sipariş formu yok.</span><button type="button" onClick={() => setSearch("")}>Aramayı temizle</button></div>}
       </div>}
+      {openVersionOrder && openVersionEntries.length > 1 && <Modal
+        title="Form sürümleri"
+        subtitle={`${openVersionOrder.approvalForm?.number || openVersionOrder.number} · ${openVersionOrder.customerName}`}
+        className="approval-versions-modal"
+        onClose={() => setOpenVersionsId("")}
+      >
+        <div className="approval-version-dialog" role="menu">
+          {openVersionEntries.map((revision) => {
+            const documentName = revision.documentType === "commercial_invoice" ? "Commercial" : revision.documentType === "packing_list" ? "Packing List" : revision.documentType === "proforma" ? "Proforma" : "Sipariş formu";
+            const documentNumber = openVersionDisplayNumbers.get(revision.id) || approvalFormRevisionNumber(revision);
+            return <div className="approval-version-menu-item" key={revision.id}>
+              <button className="approval-version-open" type="button" role="menuitem" onClick={() => { setOpenVersionsId(""); onShowPdf(openVersionOrder, revision); }}>
+                <span className={`approval-version-state ${revision.status} ${revision.isMissing ? "missing" : ""}`}>
+                  {revision.isMissing ? <FileText aria-hidden="true" /> : revision.status === "approved" ? <Check aria-hidden="true" /> : revision.status === "rejected" ? <X aria-hidden="true" /> : <span />}
+                </span>
+                <span><b>{documentNumber}</b><small>{revision.isBackup || revision.reason === "Yedek Proforma" ? "Yedek Proforma" : revision.reason?.startsWith("Teklif formu") ? revision.reason : revision.sourceOrderId ? `Birleştirme öncesi · ${revision.sourceOrderNumber}` : `${documentName}${revision.isCurrent ? " · Güncel" : " · Geçmiş sürüm"}`} · {new Date(revision.createdAt).toLocaleString("tr-TR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" })}</small></span>
+                <em className={revision.isMissing ? "missing" : revision.status}>{revision.isMissing ? "Hazırlanmadı" : (revision.isBackup || revision.reason === "Yedek Proforma") ? "Yedek" : revision.status === "approved" ? (revision.isCurrent ? "Onaylı" : "Eski onay") : revision.status === "rejected" ? "Ret" : "Bekliyor"}</em>
+              </button>
+              {canDeleteRevisions && !revision.isCurrent && !revision.isMissing && !revision.sourceOrderId && <button
+                type="button"
+                className="approval-version-delete"
+                disabled={revisionDeleteBusyId === revision.id}
+                title="Eski sürümü sil"
+                aria-label={`${documentNumber} eski sürümünü sil`}
+                onClick={() => void deleteRevision(openVersionOrder, revision)}
+              ><Trash2 aria-hidden="true" /></button>}
+            </div>;
+          })}
+        </div>
+      </Modal>}
       {offerEditorOpen && <OfferEditor products={products} customers={customers} onClose={() => setOfferEditorOpen(false)} onSaved={(offer) => { onOffersChanged([offer, ...offers]); setOfferEditorOpen(false); }} onPreview={(offer) => { onOffersChanged([offer, ...offers]); setOfferEditorOpen(false); setShowingOffer(offer); }} />}
       {editingOffer && <OfferEditor products={products} customers={customers} offer={editingOffer} onClose={() => setEditingOffer(null)} onSaved={(offer) => { onOffersChanged(offers.map((item) => item.id === offer.id ? offer : item)); setEditingOffer(null); }} onPreview={(offer) => { onOffersChanged(offers.map((item) => item.id === offer.id ? offer : item)); setEditingOffer(null); setShowingOffer(offer); }} />}
       {showingOffer && <ApprovalFormEditor
