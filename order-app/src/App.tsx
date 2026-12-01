@@ -3138,64 +3138,76 @@ export default function App() {
     }
   };
 
+  const ensurePushSubscription = useCallback(async (options: { requestPermission: boolean; retry: boolean }) => {
+    if (!("serviceWorker" in navigator) || !("PushManager" in window) || typeof Notification === "undefined") {
+      throw new Error("Bu cihaz veya tarayıcı push bildirimini desteklemiyor.");
+    }
+    if (Notification.permission === "denied") {
+      throw new Error("Tarayıcınızda bildirimler engellenmiş. Adres çubuğundaki site ayarlarından Bildirimler iznini 'İzin ver' olarak ayarlayın.");
+    }
+    const permission = Notification.permission === "granted"
+      ? "granted"
+      : options.requestPermission
+        ? await Notification.requestPermission()
+        : Notification.permission;
+    if (permission !== "granted") {
+      throw new Error("Bildirim izni verilmedi. Adres çubuğundaki site ayarlarından bildirimlere izin vermelisiniz.");
+    }
+
+    const registration = await navigator.serviceWorker.ready;
+    const config = await api<{ publicKey: string }>("/api/orders/push-config");
+    if (!config.publicKey) throw new Error("Push bildirim anahtarı sunucuda tanımlı değil.");
+    const padding = "=".repeat((4 - (config.publicKey.length % 4)) % 4);
+    const base64 = (config.publicKey + padding).replace(/-/g, "+").replace(/_/g, "/");
+    const rawData = window.atob(base64);
+    const applicationServerKey = new Uint8Array(rawData.length);
+    for (let index = 0; index < rawData.length; index += 1) applicationServerKey[index] = rawData.charCodeAt(index);
+
+    let subscription = await registration.pushManager.getSubscription();
+    // Never remove a working device subscription while enabling notifications.
+    // Xiaomi/Android may temporarily fail to contact Google's push service; an
+    // unsubscribe-first flow would leave that device with no recoverable channel.
+    if (!subscription) {
+      const subscribe = () => registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey });
+      try {
+        subscription = await subscribe();
+      } catch (firstError) {
+        if (!options.retry) throw firstError;
+        await registration.update().catch(() => undefined);
+        await new Promise((resolve) => window.setTimeout(resolve, 700));
+        subscription = await registration.pushManager.getSubscription();
+        if (!subscription) subscription = await subscribe();
+      }
+    }
+    await api("/api/orders/push-subscriptions", {
+      method: "POST",
+      body: JSON.stringify({ subscription: subscription.toJSON() }),
+    });
+    return subscription;
+  }, []);
+
   useEffect(() => {
-    if (!session || !("serviceWorker" in navigator) || !("PushManager" in window)) return;
+    if (!session || typeof Notification === "undefined" || Notification.permission !== "granted") return;
     let cancelled = false;
-    navigator.serviceWorker.ready
-      .then((registration) => registration.pushManager.getSubscription())
-      .then((subscription) => {
-        if (cancelled) return;
-        setPushEnabled(Boolean(subscription));
-        if (subscription) void api("/api/orders/push-subscriptions", { method: "POST", body: JSON.stringify({ subscription: subscription.toJSON() }) });
-      })
+    ensurePushSubscription({ requestPermission: false, retry: false })
+      .then(() => { if (!cancelled) setPushEnabled(true); })
       .catch(() => { if (!cancelled) setPushEnabled(false); });
     return () => { cancelled = true; };
-  }, [session]);
+  }, [ensurePushSubscription, session]);
 
   const enablePushNotifications = async () => {
     try {
-      if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
-        throw new Error("Bu cihaz veya tarayıcı push bildirimini desteklemiyor.");
-      }
-      if (typeof Notification !== "undefined" && Notification.permission === "denied") {
-        throw new Error("Tarayıcınızda bildirimler engellenmiş. Adres çubuğundaki kilit (veya site ayarları) simgesine tıklayarak Bildirimler iznini 'İzin ver' olarak ayarlayın.");
-      }
-      const permission = await Notification.requestPermission();
-      if (permission !== "granted") {
-        throw new Error("Bildirim izni verilmedi. Tarayıcı ayarlarından (adres çubuğundaki kilit simgesinden) bildirimlere izin vermelisiniz.");
-      }
-      const registration = await navigator.serviceWorker.ready;
-      const config = await api<{ publicKey: string }>("/api/orders/push-config");
-      if (!config.publicKey) throw new Error("Push bildirim anahtarı sunucuda tanımlı değil.");
-
-      const padding = "=".repeat((4 - (config.publicKey.length % 4)) % 4);
-      const base64 = (config.publicKey + padding).replace(/-/g, "+").replace(/_/g, "/");
-      const rawData = window.atob(base64);
-      const applicationServerKey = new Uint8Array(rawData.length);
-      for (let i = 0; i < rawData.length; ++i) applicationServerKey[i] = rawData.charCodeAt(i);
-
-      let subscription = await registration.pushManager.getSubscription().catch(() => null);
-      if (subscription) {
-        try {
-          await subscription.unsubscribe();
-        } catch {
-          // Ignore unsubscribe failures
-        }
-      }
-      subscription = await registration.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey,
-      });
-      await api("/api/orders/push-subscriptions", {
-        method: "POST",
-        body: JSON.stringify({ subscription: subscription.toJSON() }),
-      });
+      await ensurePushSubscription({ requestPermission: true, retry: true });
       setPushEnabled(true);
       setError("");
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "Bildirimler açılamadı.";
-      if (message.includes("push service error") || message.includes("Registration failed")) {
-        setError("Bildirim servisi hatası: Windows Ayarlarından (Sistem > Bildirimler) veya tarayıcınızın bildirim ayarlarının açık olduğundan emin olun.");
+      const normalizedMessage = message.toLocaleLowerCase("en-US");
+      if (normalizedMessage.includes("push service error") || normalizedMessage.includes("registration failed")) {
+        const isAndroid = /Android/i.test(navigator.userAgent);
+        setError(isAndroid
+          ? "Chrome, Google bildirim servisine bağlanamadı. AriX mevcut aboneliği korudu. Google Play Hizmetleri ve Chrome için arka plan verisini açın, pil ayarını 'Kısıtlama yok' yapın ve yeniden deneyin."
+          : "Tarayıcı bildirim servisine bağlanamadı. Sistem ve tarayıcı bildirim izinlerini kontrol edip yeniden deneyin.");
       } else {
         setError(message);
       }
