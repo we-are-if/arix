@@ -8598,6 +8598,7 @@ function ApprovalFormsPage({
                         })}
                       </span>
                   )}
+                  {form.updatedAt && <time className="approval-form-mobile-time" dateTime={form.updatedAt}>{new Date(form.updatedAt).toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" })}</time>}
                   <span className={`approval-form-state ${offer ? `customer-${offer.status}` : form.status}`} title={offer?.rejectionReason || (form.status === "approved" ? "Onaylandı" : form.status === "rejected" ? `Reddedildi: ${form.rejectionReason || "Sebep belirtilmedi"}` : (form.submittedForApproval ? "Onay bekliyor" : "Taslak"))}>
                     <i>{form.status === "approved" ? <Check /> : null}</i>
                     <b>{offer ? (offer.status === "draft" ? "Taslak teklif" : offer.status === "sent" ? <>Müşteriye<br />gönderildi</> : offer.status === "rejected" ? <>Müşteri<br />reddetti</> : <>Müşteri<br />onayladı</>) : (form.status === "approved" ? "Onaylandı" : form.status === "rejected" ? "Reddedildi" : (form.submittedForApproval ? "Onay bekliyor" : "Taslak"))}</b>
@@ -8609,7 +8610,7 @@ function ApprovalFormsPage({
                     {isUlkuPrintView && form.status === "approved" && <button type="button" disabled={printStatusBusyId === order.id} className={`approval-form-print-marker ${form.printedByCurrentUser ? "is-printed" : ""}`} title={form.printedByCurrentUser ? `Yazdırıldı${form.printedAtForCurrentUser ? ` · ${new Date(form.printedAtForCurrentUser).toLocaleString("tr-TR")}` : ""}. İşareti kaldırmak için tıklayın.` : "Yazdırılmadı. Yazdırıldı olarak işaretlemek için tıklayın."} aria-label={form.printedByCurrentUser ? "Yazdırıldı işaretini kaldır" : "Yazdırıldı olarak işaretle"} onClick={(event) => { event.stopPropagation(); void togglePrinted(order); }}><Printer aria-hidden="true" /></button>}
                   </span>
                   <div className="approval-form-open">
-                    <span className="approval-form-document-cell"><b>{form.number}</b><small><span>{offer ? "Teklif formu" : `${order.number}${order.mergedIntoOrderNumber ? ` · Birleştirme öncesi → ${order.mergedIntoOrderNumber}` : order.mergeUndoneAt ? " · Birleştirme geri alındı · Geçmiş belge" : ""}`}</span>{form.updatedAt && <time className="approval-form-mobile-time" dateTime={form.updatedAt}>{new Date(form.updatedAt).toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" })}</time>}</small></span>
+                    <span className="approval-form-document-cell"><b>{form.number}</b><small><span>{offer ? "Teklif formu" : `${order.number}${order.mergedIntoOrderNumber ? ` · Birleştirme öncesi → ${order.mergedIntoOrderNumber}` : order.mergeUndoneAt ? " · Birleştirme geri alındı · Geçmiş belge" : ""}`}</span></small></span>
                     <span className="approval-form-total"><b>{formatMoney(approvalTotals(form).total, form.currency)}</b><small>Form toplamı</small></span>
                     <span><b>{form.customerName || order.customerName}</b><small>{form.customerContact || "Müşteri yetkilisi belirtilmedi"}</small></span>
                     <span><b>{form.salesRepresentative || "Atanmadı"}</b><small>{form.updatedBy ? `Son işlem: ${form.updatedBy}` : ""}</small></span>

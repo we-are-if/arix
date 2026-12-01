@@ -1356,7 +1356,7 @@ textarea {
 .approval-form-open > span:not(.approval-form-state) { display:grid; min-width:0; gap:3px; }
 .approval-form-document-cell > small { display:flex; min-width:0; align-items:center; gap:6px; }
 .approval-form-document-cell > small > span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.approval-form-mobile-time { display:none; margin-left:auto; color:#7c8799; font-size:inherit; font-style:normal; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.approval-form-mobile-time { display:none; }
 .approval-form-pdf { display:flex; height:34px; align-items:center; justify-content:center; gap:6px; border:1px solid #d8d5ff; border-radius:7px; background:#f2f0ff; color:#4f46e5; font-size:11px; font-weight:800; text-decoration:none; }
 .approval-form-pdf:hover { border-color:#5145e5; background:#5145e5; color:#fff; }
 .approval-form-pdf svg { width:15px; height:15px; }
@@ -5839,7 +5839,8 @@ textarea {
   .approval-form-open > span:nth-child(3), .approval-form-open > span:nth-child(4) { border-top:1px solid #edf0f4; padding-top:4px; }
   .approval-form-open > span:last-child { display:none; }
   .approval-form-document-cell > small { display:flex; }
-  .approval-form-mobile-time { display:inline; }
+  .approval-form-mobile-time { position:absolute; z-index:2; top:8px; right:8px; display:flex; min-width:38px; height:19px; align-items:center; justify-content:center; border-radius:999px; background:#ede9fe; padding:0 7px; color:#5b4cf0; font-size:8px; font-style:normal; font-weight:800; font-variant-numeric:tabular-nums; line-height:1; white-space:nowrap; }
+  .theme-dark .approval-form-mobile-time { background:#2d2756; color:#c7c2ff; }
   .approval-form-state em { max-width:54px !important; font-size:8px !important; line-height:1.1 !important; white-space:normal !important; }
   .approval-form-open b { font-size:10px; }
   .approval-form-open small { font-size:8px; }
