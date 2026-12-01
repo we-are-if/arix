@@ -8514,7 +8514,7 @@ function ApprovalFormsPage({
       </nav>
       {formsView === "offers" ? <div className={`approval-forms-table ${isUlkuPrintView ? "with-despatch-column" : ""}`}>
         <div className="approval-forms-table-head">
-          <span>PDF</span><span>Durum</span><span>Form / sipariş</span><span>Müşteri</span><span>Toplam</span><span>Satış temsilcisi</span><span className="approval-approver-heading">Onaylayan</span>{isUlkuPrintView && <span className="approval-despatch-heading">İrsaliye no</span>}<span>Belge tarihi</span>
+          <span>PDF</span><span>Durum</span><span>Form / sipariş</span><span>Toplam</span><span>Müşteri</span><span>Satış temsilcisi</span><span className="approval-approver-heading">Onaylayan</span>{isUlkuPrintView && <span className="approval-despatch-heading">İrsaliye no</span>}<span>Belge tarihi</span>
         </div>
         <div className="approval-form-date-group">
           <div className="approval-form-date-separator"><CalendarDays aria-hidden="true" /><b>Teklif formları</b><span>{searchKey || selectedFormDate ? `${filteredOffers.length} / ${offers.length}` : offers.length} teklif</span></div>
@@ -8523,8 +8523,8 @@ function ApprovalFormsPage({
             <span className={`approval-form-state ${offer.status === "rejected" ? "customer-rejected" : offer.status === "approved" ? "customer-approved" : offer.status === "sent" ? "customer-sent" : "draft"}`} title={offer.rejectionReason || undefined}><i>{offer.status === "approved" ? <Check /> : offer.status === "rejected" ? <X /> : null}</i><b>{offer.status === "converted" ? "Siparişe aktarıldı" : offer.status === "approved" ? "Müşteri onayladı" : offer.status === "sent" ? "Müşteriye gönderildi" : offer.status === "rejected" ? "Müşteri reddetti" : "Taslak"}</b></span>
             <button className="approval-form-open" type="button" onClick={() => setShowingOffer(offer)}>
               <span><b>{offer.number}</b><small>{offer.convertedOrderNumber ? `Sipariş: ${offer.convertedOrderNumber}` : "Teklif formu"}</small></span>
-              <span><b>{offer.customerName}</b><small>{offerCustomerContact(offer)}</small></span>
               <span className="approval-form-total"><b>{formatMoney(approvalTotals(offerForm).total, offerForm.currency)}</b><small>Teklif toplamı</small></span>
+              <span><b>{offer.customerName}</b><small>{offerCustomerContact(offer)}</small></span>
               <span><b>{offerSalesRepresentative(offer)}</b><small>Son işlem: {offer.createdBy}</small></span>
               <span className="approval-approver-cell"><b>{offer.approvedBy || "—"}</b><small>{offer.approvedAt ? new Date(offer.approvedAt).toLocaleString("tr-TR") : "Teklif aşaması"}</small></span>
               {isUlkuPrintView && <span className="approval-despatch-cell"><b>—</b><small>İrsaliye yok</small></span>}
@@ -8538,8 +8538,8 @@ function ApprovalFormsPage({
           <span>PDF</span>
           <span>Durum</span>
           <span>Form / sipariş</span>
-          <span>Müşteri</span>
           <span>Toplam</span>
+          <span>Müşteri</span>
           <span>Satış temsilcisi</span>
           <span className="approval-approver-heading">Onaylayan</span>
           {isUlkuPrintView && <span className="approval-despatch-heading">İrsaliye no</span>}
@@ -8620,8 +8620,8 @@ function ApprovalFormsPage({
                   </span>
                   <button className="approval-form-open" type="button" onClick={() => offer ? setShowingOffer(offer) : onOpen(order)}>
                     <span><b>{form.number}</b><small>{offer ? "Teklif formu" : `${order.number}${order.mergedIntoOrderNumber ? ` · Birleştirme öncesi → ${order.mergedIntoOrderNumber}` : order.mergeUndoneAt ? " · Birleştirme geri alındı · Geçmiş belge" : ""}`}</small></span>
-                    <span><b>{form.customerName || order.customerName}</b><small>{form.customerContact || "Müşteri yetkilisi belirtilmedi"}</small></span>
                     <span className="approval-form-total"><b>{formatMoney(approvalTotals(form).total, form.currency)}</b><small>Form toplamı</small></span>
+                    <span><b>{form.customerName || order.customerName}</b><small>{form.customerContact || "Müşteri yetkilisi belirtilmedi"}</small></span>
                     <span><b>{form.salesRepresentative || "Atanmadı"}</b><small>{form.updatedBy ? `Son işlem: ${form.updatedBy}` : ""}</small></span>
                     <span className="approval-approver-cell"><b>{form.approvedBy || (form.status === "approved" ? form.updatedBy : "") || "—"}</b><small>{form.approvedAt ? new Date(form.approvedAt).toLocaleString("tr-TR") : ""}</small></span>
                     {isUlkuPrintView && <span className="approval-despatch-cell"><b>{order.withoutDespatch ? "İrsaliyesiz" : order.despatchNumber || "Bekleniyor"}</b><small>{order.despatchReadyAt ? new Date(order.despatchReadyAt).toLocaleString("tr-TR") : ""}</small></span>}
