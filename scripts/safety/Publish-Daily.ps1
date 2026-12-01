@@ -26,6 +26,14 @@ New-Item -ItemType Directory -Path $releaseRoot -Force | Out-Null
 
 Push-Location $repoRoot
 try {
+  $dirtyDaily = @(& git status --porcelain --untracked-files=all -- daily-app)
+  if ($LASTEXITCODE -ne 0) { throw "Daily source status could not be read." }
+  if ($dirtyDaily.Count -gt 0) {
+    throw "Daily publish refused: commit or remove every daily-app change first.`n$($dirtyDaily -join "`n")"
+  }
+  $sourceCommit = (& git rev-parse HEAD).Trim()
+  if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($sourceCommit)) { throw "Git source commit could not be read." }
+
   & (Join-Path $PSScriptRoot "New-ArixCheckpoint.ps1") -Scope Daily -Label "pre-production-$stamp"
   & (Join-Path $PSScriptRoot "Invoke-ArixVerification.ps1") -Scope Daily -SkipScopeCheck
 
@@ -42,7 +50,7 @@ for src, dst in [(sys.argv[1], sys.argv[2]), (sys.argv[3], sys.argv[4])]:
 " "$archivePath" "$remoteArchive" "deploy/daily-release.sh" "$remoteDeployScript" "$IdentityFile" "$HostName"
   if ($LASTEXITCODE -ne 0) { throw "Daily release upload failed." }
 
-  $remoteCommand = "bash '$remoteDeployScript' '$remoteArchive' '$sha256'"
+  $remoteCommand = "bash '$remoteDeployScript' '$remoteArchive' '$sha256' '$sourceCommit'"
   $deployOutput = @(& ssh -i $IdentityFile $HostName $remoteCommand)
   if ($LASTEXITCODE -ne 0) { throw "Remote deployment failed." }
 
@@ -52,6 +60,7 @@ for src, dst in [(sys.argv[1], sys.argv[2]), (sys.argv[3], sys.argv[4])]:
     host = $HostName
     archive = $archiveName
     sha256 = $sha256
+    sourceCommit = $sourceCommit
     output = $deployOutput
   }
   $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $releaseRoot "daily-app-$stamp.json") -Encoding utf8

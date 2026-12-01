@@ -6137,8 +6137,8 @@ body { background: var(--arix-page); color: var(--arix-text); }
 /* Show compact action names only when this viewer's actual header can fit them.
    This is intentionally independent from the user's Daily display-scale choice. */
 @media (max-width: 760px) {
+  .approval-pdf-viewer > header { width: 100%; max-width: 100vw; box-sizing: border-box; }
   .approval-pdf-viewer > header:is(.approval-viewer-action-labels, .approval-viewer-measure-labels) { gap: 4px; padding-right: 6px; padding-left: 6px; }
-  .approval-pdf-viewer > header:is(.approval-viewer-action-labels, .approval-viewer-measure-labels) > button,
   .approval-pdf-viewer > header:is(.approval-viewer-action-labels, .approval-viewer-measure-labels) nav > button,
   .approval-pdf-viewer > header:is(.approval-viewer-action-labels, .approval-viewer-measure-labels) nav > .qaime-print-dropdown-wrap > button {
     width: auto;
@@ -6147,10 +6147,8 @@ body { background: var(--arix-page); color: var(--arix-text); }
     gap: 4px;
     white-space: nowrap;
   }
-  .approval-pdf-viewer > header:is(.approval-viewer-action-labels, .approval-viewer-measure-labels) > button > span,
   .approval-pdf-viewer > header:is(.approval-viewer-action-labels, .approval-viewer-measure-labels) nav > button > span,
   .approval-pdf-viewer > header:is(.approval-viewer-action-labels, .approval-viewer-measure-labels) nav > .qaime-print-dropdown-wrap > button > span { display: inline; font-size: 0; }
-  .approval-pdf-viewer > header:is(.approval-viewer-action-labels, .approval-viewer-measure-labels) > button > span::after { content: "Geri"; font-size: 9px; }
   .approval-pdf-viewer > header:is(.approval-viewer-action-labels, .approval-viewer-measure-labels) .approval-viewer-approve > span::after { content: "Təsdiq"; font-size: 9px; }
   .approval-pdf-viewer > header:is(.approval-viewer-action-labels, .approval-viewer-measure-labels) .approval-viewer-reject > span::after { content: "Rədd"; font-size: 9px; }
   .approval-pdf-viewer > header:is(.approval-viewer-action-labels, .approval-viewer-measure-labels) .approval-viewer-share > span::after { content: "Paylaş"; font-size: 9px; }

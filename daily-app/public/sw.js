@@ -1,4 +1,4 @@
-const APP_SHELL_VERSION = "2026-11-21-daily-v23";
+const APP_SHELL_VERSION = "2026-12-01-daily-v25";
 
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (event) => event.waitUntil((async () => {

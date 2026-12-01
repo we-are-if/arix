@@ -62,7 +62,8 @@ export default function QaimePreviewStage({
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         header.classList.add("approval-viewer-measure-labels");
-        const captionsFit = nav.scrollWidth <= nav.clientWidth;
+        const viewportMax = typeof window !== "undefined" ? Math.min(header.clientWidth, window.innerWidth) : header.clientWidth;
+        const captionsFit = header.scrollWidth <= viewportMax - 2 && nav.scrollWidth <= nav.clientWidth;
         header.classList.remove("approval-viewer-measure-labels");
         header.classList.toggle("approval-viewer-action-labels", captionsFit);
       });
@@ -121,8 +122,11 @@ export default function QaimePreviewStage({
   }, [invoice]);
 
   const A4_WIDTH = 794;
-  const padding = mode === "viewer" ? (containerWidth < 760 ? 12 : 24) : 8;
-  const availableWidth = containerWidth > 0 ? Math.max(260, containerWidth - padding) : A4_WIDTH;
+  const effectiveWidth = typeof window !== "undefined" && containerWidth > 0
+    ? Math.min(containerWidth, window.innerWidth)
+    : containerWidth;
+  const padding = mode === "viewer" ? (effectiveWidth < 760 ? 12 : 24) : 8;
+  const availableWidth = effectiveWidth > 0 ? Math.max(260, effectiveWidth - padding) : A4_WIDTH;
 
   const fitScale = availableWidth < A4_WIDTH ? Math.min(1, Math.max(0.3, availableWidth / A4_WIDTH)) : 1;
   const scale = zoomMode === "full" ? 1 : fitScale;
