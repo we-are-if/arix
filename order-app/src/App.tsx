@@ -6336,6 +6336,7 @@ function SalesRepresentativeReport({ orders, onOpenForm }: { orders: Order[]; on
   const today = new Date();
   const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
   const monthStart = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-01`;
+  const [periodMode, setPeriodMode] = useState<"day" | "week" | "month" | "year" | "custom">("month");
   const [from, setFrom] = useState(monthStart); const [to, setTo] = useState(todayIso);
   const [sort, setSort] = useState<SalesReportSort>("meters"); const [expanded, setExpanded] = useState("");
   const [usdRates, setUsdRates] = useState<Record<string, number>>({});
@@ -6376,7 +6377,28 @@ function SalesRepresentativeReport({ orders, onOpenForm }: { orders: Order[]; on
   }, [orders, from, to, previous.from, previous.to, sort, usdRates]);
   const totals = rows.reduce((sum, row) => ({ approved: sum.approved + row.approved, meters: sum.meters + row.meters, usd: sum.usd + row.usd, tryTotal: sum.tryTotal + row.tryTotal }), { approved: 0, meters: 0, usd: 0, tryTotal: 0 });
   const maxValue = Math.max(1, ...rows.map((row) => sortValue(row, sort)));
-  const setLastMonth = () => { const start = new Date(today.getFullYear(), today.getMonth() - 1, 1); const end = new Date(today.getFullYear(), today.getMonth(), 0); setFrom(`${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, "0")}-01`); setTo(`${end.getFullYear()}-${String(end.getMonth() + 1).padStart(2, "0")}-${String(end.getDate()).padStart(2, "0")}`); };
+  const localIso = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  const selectPeriod = (mode: typeof periodMode) => {
+    setPeriodMode(mode);
+    if (mode === "custom") return;
+    const anchor = new Date();
+    if (mode === "day") { const iso = localIso(anchor); setFrom(iso); setTo(iso); return; }
+    if (mode === "week") { const day = (anchor.getDay() + 6) % 7; const start = new Date(anchor); start.setDate(anchor.getDate() - day); setFrom(localIso(start)); setTo(todayIso); return; }
+    if (mode === "month") { setFrom(monthStart); setTo(todayIso); return; }
+    setFrom(`${anchor.getFullYear()}-01-01`); setTo(todayIso);
+  };
+  const shiftPeriod = (direction: number) => {
+    if (periodMode === "custom") return;
+    const start = new Date(`${from}T12:00:00`);
+    if (periodMode === "day") { start.setDate(start.getDate() + direction); const iso = localIso(start); setFrom(iso); setTo(iso); return; }
+    if (periodMode === "week") { start.setDate(start.getDate() + direction * 7); setFrom(localIso(start)); setTo(localIso(new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6))); return; }
+    if (periodMode === "month") { const next = new Date(start.getFullYear(), start.getMonth() + direction, 1); setFrom(localIso(next)); setTo(localIso(new Date(next.getFullYear(), next.getMonth() + 1, 0))); return; }
+    const year = start.getFullYear() + direction; setFrom(`${year}-01-01`); setTo(`${year}-12-31`);
+  };
+  const periodTitle = periodMode === "day" ? new Date(`${from}T12:00:00`).toLocaleDateString("tr-TR", { day: "numeric", month: "long", year: "numeric" })
+    : periodMode === "week" ? `${new Date(`${from}T12:00:00`).toLocaleDateString("tr-TR", { day: "numeric", month: "short" })} – ${new Date(`${to}T12:00:00`).toLocaleDateString("tr-TR", { day: "numeric", month: "short", year: "numeric" })}`
+      : periodMode === "month" ? new Date(`${from}T12:00:00`).toLocaleDateString("tr-TR", { month: "long", year: "numeric" })
+        : periodMode === "year" ? `${new Date(`${from}T12:00:00`).getFullYear()} yılı` : "Özel tarih aralığı";
   const metricLabel = sort === "meters" ? "Toplam metre" : sort === "usd" ? "USD karşılığı" : sort === "tryTotal" ? "TRY toplamı" : "Onaylı form";
   const displayMetric = (row: SalesReportRow) => sort === "meters" ? `${row.meters.toLocaleString("tr-TR", { maximumFractionDigits: 1 })} mt` : sort === "usd" ? formatMoney(row.usd, "USD") : sort === "tryTotal" ? formatMoney(row.tryTotal, "TRY") : `${row.approved} form`;
   const chartColors = ["#5744e7", "#2fcf9d", "#4d7fe5", "#f1aa3f", "#e96186", "#8d69dc"];
@@ -6404,11 +6426,51 @@ function SalesRepresentativeReport({ orders, onOpenForm }: { orders: Order[]; on
     return `${chartColors[index % chartColors.length]} ${start}% ${end}%`;
   });
   const leader = rows[0];
+  const comparisonRepresentatives = rows.slice(0, 5);
+  const comparisonBuckets = useMemo(() => {
+    const makeDay = (date: Date) => ({ key: localIso(date), from: localIso(date), to: localIso(date), label: date.toLocaleDateString("tr-TR", { day: "numeric", month: "short" }) });
+    const start = new Date(`${from}T12:00:00`); const end = new Date(`${to}T12:00:00`);
+    if (periodMode === "day") return [makeDay(start)];
+    if (periodMode === "week") return Array.from({ length: 7 }, (_, index) => { const day = new Date(start); day.setDate(start.getDate() + index); return makeDay(day); });
+    if (periodMode === "month") {
+      const buckets = [];
+      for (let cursor = new Date(start), index = 1; cursor <= end; index += 1) {
+        const bucketStart = new Date(cursor); const bucketEnd = new Date(cursor); bucketEnd.setDate(Math.min(end.getDate(), cursor.getDate() + 6));
+        buckets.push({ key: `week-${index}`, from: localIso(bucketStart), to: localIso(bucketEnd), label: `${bucketStart.getDate()}–${bucketEnd.getDate()}` });
+        cursor = new Date(bucketEnd); cursor.setDate(bucketEnd.getDate() + 1);
+      }
+      return buckets;
+    }
+    if (periodMode === "year") return Array.from({ length: 12 }, (_, index) => { const month = new Date(start.getFullYear(), index, 1); return { key: `month-${index}`, from: localIso(month), to: localIso(new Date(start.getFullYear(), index + 1, 0)), label: month.toLocaleDateString("tr-TR", { month: "short" }) }; });
+    const dayCount = Math.max(1, Math.round((end.getTime() - start.getTime()) / 86_400_000) + 1);
+    if (dayCount <= 14) return Array.from({ length: dayCount }, (_, index) => { const day = new Date(start); day.setDate(start.getDate() + index); return makeDay(day); });
+    if (dayCount <= 120) {
+      const buckets = [];
+      for (let cursor = new Date(start), index = 1; cursor <= end; index += 1) { const bucketStart = new Date(cursor); const bucketEnd = new Date(Math.min(end.getTime(), cursor.getTime() + 6 * 86_400_000)); buckets.push({ key: `custom-week-${index}`, from: localIso(bucketStart), to: localIso(bucketEnd), label: `${bucketStart.getDate()} ${bucketStart.toLocaleDateString("tr-TR", { month: "short" })}` }); cursor = new Date(bucketEnd.getTime() + 86_400_000); }
+      return buckets;
+    }
+    const buckets = []; const cursor = new Date(start.getFullYear(), start.getMonth(), 1);
+    while (cursor <= end) { const bucketStart = new Date(Math.max(cursor.getTime(), start.getTime())); const monthEnd = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 0); const bucketEnd = new Date(Math.min(monthEnd.getTime(), end.getTime())); buckets.push({ key: `${cursor.getFullYear()}-${cursor.getMonth()}`, from: localIso(bucketStart), to: localIso(bucketEnd), label: cursor.toLocaleDateString("tr-TR", { month: "short", year: "2-digit" }) }); cursor.setMonth(cursor.getMonth() + 1); }
+    return buckets;
+  }, [from, to, periodMode]);
+  const comparisonData = useMemo(() => comparisonBuckets.map((bucket) => {
+    const values = Object.fromEntries(comparisonRepresentatives.map((representative) => [representative.name, 0]));
+    orders.filter((order) => { const date = reportFormDate(order); return order.approvalForm?.status === "approved" && date >= bucket.from && date <= bucket.to && values[reportRepresentative(order)] !== undefined; }).forEach((order) => {
+      const value = formValue(order); const name = reportRepresentative(order);
+      values[name] += sort === "meters" ? value.meters : sort === "usd" ? value.usd : sort === "tryTotal" ? value.tryTotal : 1;
+    });
+    return { ...bucket, values };
+  }), [comparisonBuckets, comparisonRepresentatives, orders, sort, usdRates]);
+  const comparisonMax = Math.max(1, ...comparisonData.flatMap((bucket) => Object.values(bucket.values)));
 
   return <div className="sales-report">
     <header className="sales-report-header">
       <div><span className="sales-report-eyebrow"><TrendingUp /> Satış performansı</span><h2>Temsilci performansı</h2><p>Satış miktarı, ciro ve form hareketlerini karşılaştırın.</p></div>
-      <div className="sales-report-period"><div className="sales-report-quick"><button type="button" onClick={() => { setFrom(monthStart); setTo(todayIso); }}>Bu ay</button><button type="button" onClick={setLastMonth}>Geçen ay</button></div><label><span>Başlangıç</span><input type="date" value={from} max={to} onChange={(event) => setFrom(event.target.value)} /></label><label><span>Bitiş</span><input type="date" value={to} min={from} onChange={(event) => setTo(event.target.value)} /></label></div>
+      <div className="sales-report-period-shell">
+        <div className="sales-report-period-modes">{(["day", "week", "month", "year", "custom"] as const).map((mode) => <button type="button" key={mode} className={periodMode === mode ? "active" : ""} onClick={() => selectPeriod(mode)}>{mode === "day" ? "Gün" : mode === "week" ? "Hafta" : mode === "month" ? "Ay" : mode === "year" ? "Yıl" : "Özel"}</button>)}</div>
+        <div className="sales-report-period-nav"><button type="button" onClick={() => shiftPeriod(-1)} disabled={periodMode === "custom"} aria-label="Önceki dönem"><ChevronLeft /></button><span><small>Rapor dönemi</small><b>{periodTitle}</b></span><button type="button" onClick={() => shiftPeriod(1)} disabled={periodMode === "custom"} aria-label="Sonraki dönem"><ChevronRight /></button></div>
+        {periodMode === "custom" && <div className="sales-report-custom-dates"><label><span>Başlangıç</span><input type="date" value={from} max={to} onChange={(event) => setFrom(event.target.value)} /></label><label><span>Bitiş</span><input type="date" value={to} min={from} onChange={(event) => setTo(event.target.value)} /></label></div>}
+      </div>
     </header>
     <div className="sales-report-kpis">
       <article className="purple"><span><FileText /> Onaylı form</span><strong>{totals.approved.toLocaleString("tr-TR")}</strong><small>{rows.length} aktif temsilci</small></article>
@@ -6428,10 +6490,29 @@ function SalesRepresentativeReport({ orders, onOpenForm }: { orders: Order[]; on
         {leader && <div className="sales-report-leader"><TrendingUp /><span><small>Dönem lideri</small><b>{leader.name}</b></span><strong>{displayMetric(leader)}</strong></div>}
       </section>
     </div>
-    <section className="sales-report-ranking">
-      <header><div><UsersRound /><span><b>Temsilci karşılaştırması</b><small>Kişiye dokunarak sipariş formlarını açın</small></span></div><label><span>Sırala</span><select value={sort} onChange={(event) => setSort(event.target.value as SalesReportSort)}><option value="meters">Toplam metre</option><option value="usd">USD karşılığı</option><option value="tryTotal">TRY toplamı</option><option value="approved">Onaylı form</option></select></label></header>
-      <div className="sales-report-cards">{rows.length ? rows.map((row, index) => { const value = sortValue(row, sort); const change = row.previousValue > 0 ? ((value - row.previousValue) / row.previousValue) * 100 : value > 0 ? 100 : 0; const open = expanded === row.name; return <article className={`sales-report-person ${open ? "expanded" : ""}`} key={row.name}><button type="button" className="sales-report-person-main" onClick={() => setExpanded(open ? "" : row.name)} aria-expanded={open}><span className="sales-report-rank">{index + 1}</span><span className="sales-report-person-name"><em style={{ background: `linear-gradient(145deg, ${chartColors[index % chartColors.length]}, ${chartColors[(index + 1) % chartColors.length]})` }}>{row.name.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toLocaleUpperCase("tr-TR")}</em><span><b>{row.name}</b><small>{row.approved} onaylı{row.pending ? ` · ${row.pending} bekliyor` : ""}{row.rejected ? ` · ${row.rejected} red` : ""}</small></span></span><span className={`sales-report-change ${change < 0 ? "negative" : "positive"}`}>{change > 0 ? "+" : ""}{change.toLocaleString("tr-TR", { maximumFractionDigits: 1 })}%</span><div className="sales-report-person-metrics"><span><small>Metre</small><b>{row.meters.toLocaleString("tr-TR", { maximumFractionDigits: 1 })} mt</b></span><span><small>USD</small><b>{formatMoney(row.usd, "USD")}</b></span><span><small>TRY</small><b>{formatMoney(row.tryTotal, "TRY")}</b></span></div><span className="sales-report-bar"><i style={{ width: `${Math.max(3, value / maxValue * 100)}%`, background: chartColors[index % chartColors.length] }} /></span><ChevronDown className="sales-report-chevron" /></button>{open && <div className="sales-report-person-detail"><header><b>Onaylanan sipariş formları</b><span>{from.split("-").reverse().join(".")} – {to.split("-").reverse().join(".")}</span></header>{row.orders.map((order) => { const item = formValue(order); return <button type="button" key={order.id} onClick={() => onOpenForm(order)}><span><b>{order.approvalForm?.number || order.number}</b><small>{reportFormDate(order).split("-").reverse().join(".")} · {order.customerName}</small></span><span><b>{item.meters.toLocaleString("tr-TR", { maximumFractionDigits: 1 })} mt</b><small>{formatMoney(item.usd, "USD")} · {formatMoney(item.tryTotal, "TRY")}</small></span><Eye /></button>; })}</div>}</article>; }) : <div className="sales-report-empty"><BarChart3 /><b>Bu dönemde raporlanacak form yok</b><span>Tarih aralığını değiştirerek tekrar deneyin.</span></div>}</div>
+    <section className="sales-report-comparison">
+      <header><div><BarChart3 /><span><b>Temsilci karşılaştırma grafiği</b><small>En yüksek 5 temsilcinin {metricLabel.toLocaleLowerCase("tr-TR")} performansı</small></span></div><label><span>Gösterge</span><select value={sort} onChange={(event) => setSort(event.target.value as SalesReportSort)}><option value="meters">Toplam metre</option><option value="usd">USD karşılığı</option><option value="tryTotal">TRY toplamı</option><option value="approved">Onaylı form</option></select></label></header>
+      <div className="sales-report-comparison-legend">{comparisonRepresentatives.map((row, index) => <span key={row.name}><i style={{ background: chartColors[index % chartColors.length] }} />{row.name}</span>)}</div>
+      <div className="sales-report-comparison-scroll"><div className="sales-report-comparison-chart" style={{ minWidth: `${Math.max(620, comparisonData.length * 92)}px` }}>{comparisonData.map((bucket) => <div className="sales-report-comparison-group" key={bucket.key}><div>{comparisonRepresentatives.map((row, index) => { const amount = Number(bucket.values[row.name]) || 0; return <i key={row.name} title={`${row.name}: ${amount.toLocaleString("tr-TR", { maximumFractionDigits: 1 })}`} style={{ height: `${Math.max(amount > 0 ? 5 : 0, amount / comparisonMax * 100)}%`, background: chartColors[index % chartColors.length] }} />; })}</div><small>{bucket.label}</small></div>)}</div></div>
     </section>
+    <section className="sales-report-ranking">
+      <header><div><UsersRound /><span><b>Temsilci performans tablosu</b><small>Sonuçları karşılaştırın, temsilciye dokunarak formları açın</small></span></div><label><span>Sırala</span><select value={sort} onChange={(event) => setSort(event.target.value as SalesReportSort)}><option value="meters">Toplam metre</option><option value="usd">USD karşılığı</option><option value="tryTotal">TRY toplamı</option><option value="approved">Onaylı form</option></select></label></header>
+      <div className="sales-report-desktop-table"><table><thead><tr><th>#</th><th>Satış temsilcisi</th><th>Formlar</th><th>Toplam metre</th><th>USD karşılığı</th><th>TRY karşılığı</th><th>Önceki dönem</th><th /></tr></thead><tbody>{rows.map((row, index) => { const value = sortValue(row, sort); const change = row.previousValue > 0 ? ((value - row.previousValue) / row.previousValue) * 100 : value > 0 ? 100 : 0; const open = expanded === row.name; return <Fragment key={row.name}><tr className={open ? "active" : ""} onClick={() => setExpanded(open ? "" : row.name)}><td><span className="sales-report-rank">{index + 1}</span></td><td><span className="sales-report-person-name"><em style={{ background: chartColors[index % chartColors.length] }}>{row.name.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toLocaleUpperCase("tr-TR")}</em><span><b>{row.name}</b><small>{metricLabel} · {displayMetric(row)}</small></span></span></td><td><b className="approved">{row.approved} onaylı</b><small>{row.pending} bekleyen · {row.rejected} red</small></td><td><b>{row.meters.toLocaleString("tr-TR", { maximumFractionDigits: 1 })} mt</b></td><td><b>{formatMoney(row.usd, "USD")}</b></td><td><b>{formatMoney(row.tryTotal, "TRY")}</b></td><td><span className={`sales-report-change ${change < 0 ? "negative" : "positive"}`}>{change > 0 ? "+" : ""}{change.toLocaleString("tr-TR", { maximumFractionDigits: 1 })}%</span></td><td><ChevronDown className={open ? "open" : ""} /></td></tr>{open && <tr className="sales-report-table-detail"><td colSpan={8}><SalesReportOrderList row={row} from={from} to={to} formValue={formValue} onOpenForm={onOpenForm} /></td></tr>}</Fragment>; })}</tbody></table></div>
+      <div className="sales-report-mobile-cards">{rows.length ? rows.map((row, index) => { const value = sortValue(row, sort); const change = row.previousValue > 0 ? ((value - row.previousValue) / row.previousValue) * 100 : value > 0 ? 100 : 0; const open = expanded === row.name; return <article className={`sales-report-person ${open ? "expanded" : ""}`} key={row.name}><button type="button" className="sales-report-person-main" onClick={() => setExpanded(open ? "" : row.name)} aria-expanded={open}><span className="sales-report-rank">{index + 1}</span><span className="sales-report-person-name"><em style={{ background: chartColors[index % chartColors.length] }}>{row.name.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toLocaleUpperCase("tr-TR")}</em><span><b>{row.name}</b><small>{row.approved} onaylı{row.pending ? ` · ${row.pending} bekliyor` : ""}{row.rejected ? ` · ${row.rejected} red` : ""}</small></span></span><span className={`sales-report-change ${change < 0 ? "negative" : "positive"}`}>{change > 0 ? "+" : ""}{change.toLocaleString("tr-TR", { maximumFractionDigits: 1 })}%</span><div className="sales-report-person-metrics"><span><small>Metre</small><b>{row.meters.toLocaleString("tr-TR", { maximumFractionDigits: 1 })} mt</b></span><span><small>USD</small><b>{formatMoney(row.usd, "USD")}</b></span><span><small>TRY</small><b>{formatMoney(row.tryTotal, "TRY")}</b></span></div><span className="sales-report-bar"><i style={{ width: `${Math.max(3, value / maxValue * 100)}%`, background: chartColors[index % chartColors.length] }} /></span><ChevronDown className="sales-report-chevron" /></button>{open && <SalesReportOrderList row={row} from={from} to={to} formValue={formValue} onOpenForm={onOpenForm} />}</article>; }) : <div className="sales-report-empty"><BarChart3 /><b>Bu dönemde raporlanacak form yok</b><span>Tarih aralığını değiştirerek tekrar deneyin.</span></div>}</div>
+    </section>
+  </div>;
+}
+
+function SalesReportOrderList({ row, from, to, formValue, onOpenForm }: {
+  row: SalesReportRow;
+  from: string;
+  to: string;
+  formValue: (order: Order) => { meters: number; usd: number; tryTotal: number };
+  onOpenForm: (order: Order) => void;
+}) {
+  return <div className="sales-report-person-detail">
+    <header><b>Onaylanan sipariş formları</b><span>{from.split("-").reverse().join(".")} – {to.split("-").reverse().join(".")}</span></header>
+    {row.orders.map((order) => { const item = formValue(order); return <button type="button" key={order.id} onClick={() => onOpenForm(order)}><span><b>{order.approvalForm?.number || order.number}</b><small>{reportFormDate(order).split("-").reverse().join(".")} · {order.customerName}</small></span><span><b>{item.meters.toLocaleString("tr-TR", { maximumFractionDigits: 1 })} mt</b><small>{formatMoney(item.usd, "USD")} · {formatMoney(item.tryTotal, "TRY")}</small></span><Eye /></button>; })}
   </div>;
 }
 
