@@ -1343,11 +1343,12 @@ textarea {
 .approval-forms-search button { display:grid; width:25px; height:25px; flex:0 0 25px; place-items:center; border:0; border-radius:5px; background:transparent; color:#7b879a; cursor:pointer; }
 .approval-forms-search button:hover { background:#ebeef4; color:#4f46e5; }
 .approval-forms-search button svg { width:14px; }
-.approval-forms-table-head, .approval-form-row { display:grid; grid-template-columns:92px .7fr 1.05fr .9fr 1.3fr 1.1fr 1fr .85fr; gap:12px; align-items:center; }
+.approval-forms-table-head, .approval-form-row { display:grid; grid-template-columns:.7fr 1.05fr .9fr 1.3fr 1.1fr 1fr .85fr; gap:12px; align-items:center; }
 .approval-forms-table-head { min-height:38px; background:#f7f9fc; padding:0 16px; color:#748096; font-size:10px; font-weight:800; text-transform:uppercase; }
-.approval-form-row { min-height:64px; border-top:1px solid #edf0f4; padding:0 16px; background:#fff; }
-.approval-form-open { grid-column:3 / -1; display:grid; grid-template-columns:1.05fr .9fr 1.3fr 1.1fr 1fr .85fr; gap:12px; align-items:center; min-width:0; min-height:63px; border:0; border-radius:0; background:transparent; padding:9px 0; color:#253047; text-align:left; cursor:pointer; }
-.approval-forms-table.with-despatch-column .approval-forms-table-head, .approval-forms-table.with-despatch-column .approval-form-row { grid-template-columns:92px .7fr 1fr .85fr 1.2fr 1fr .9fr .8fr .8fr; }
+.approval-form-row { position:relative; min-height:64px; border-top:1px solid #edf0f4; padding:0 16px; background:#fff; cursor:pointer; }
+.approval-form-row:focus-visible { outline:2px solid #6d5ce8; outline-offset:-2px; }
+.approval-form-open { grid-column:2 / -1; display:grid; grid-template-columns:1.05fr .9fr 1.3fr 1.1fr 1fr .85fr; gap:12px; align-items:center; min-width:0; min-height:63px; border:0; border-radius:0; background:transparent; padding:9px 0; color:#253047; text-align:left; cursor:pointer; }
+.approval-forms-table.with-despatch-column .approval-forms-table-head, .approval-forms-table.with-despatch-column .approval-form-row { grid-template-columns:.7fr 1fr .85fr 1.2fr 1fr .9fr .8fr .8fr; }
 .approval-forms-table.with-despatch-column .approval-form-open { grid-template-columns:1fr .85fr 1.2fr 1fr .9fr .8fr .8fr; }
 .approval-form-total b { color:#3730a3; font-variant-numeric:tabular-nums; }
 .approval-despatch-cell b { color:#4b3dde; }
@@ -1499,9 +1500,8 @@ textarea {
 .approval-forms-empty { display:grid; min-height:280px; place-items:center; align-content:center; gap:7px; border:1px dashed #d9dfea; border-radius:10px; background:#fff; color:#748096; text-align:center; }
 .approval-forms-empty svg { width:36px; height:36px; color:#5145e5; }
 .approval-forms-empty b { color:#253047; }
-.approval-form-show-control { position:relative; display:block; min-width:0; }
-.approval-form-show-control > .approval-form-pdf { width:100%; }
-.approval-version-menu { position:absolute; z-index:80; top:-4px; left:calc(100% + 8px); display:grid; width:290px; max-height:310px; overflow:auto; border:1px solid #d8deea; border-radius:8px; background:#fff; padding:5px; box-shadow:0 16px 38px rgba(24,32,51,.18); }
+.approval-form-show-control { position:absolute; z-index:79; top:0; left:0; display:block; min-width:0; }
+.approval-version-menu { position:absolute; z-index:80; top:58px; left:8px; display:grid; width:290px; max-height:310px; overflow:auto; border:1px solid #d8deea; border-radius:8px; background:#fff; padding:5px; box-shadow:0 16px 38px rgba(24,32,51,.18); }
 .approval-version-menu-item { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; border-bottom:1px solid #edf0f4; border-radius:6px; }
 .approval-version-menu-item:last-child { border-bottom:0; }
 .approval-version-open { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:8px; width:100%; min-height:48px; border:0; border-radius:6px; background:transparent; padding:6px 7px; color:#253047; text-align:left; cursor:pointer; }
@@ -1553,22 +1553,21 @@ textarea {
   .approval-forms-page { overflow-x:auto; }
   .approval-forms-table { min-width:820px; }
   .approval-forms-page > header { min-width:820px; }
-  .approval-forms-table-head, .approval-form-row { grid-template-columns:42px 42px minmax(0, 1fr); gap:7px; }
-  .approval-forms-table-head { grid-template-columns:42px 42px 1.05fr .9fr 1.3fr 1.1fr .9fr; }
-  .approval-forms-table-head > span:first-child, .approval-forms-table-head > span:nth-child(2) { overflow:hidden; color:transparent; font-size:0; }
+  .approval-forms-table-head, .approval-form-row { grid-template-columns:48px minmax(0, 1fr); gap:7px; }
+  .approval-forms-table-head { grid-template-columns:48px 1.05fr .9fr 1.3fr 1.1fr .9fr; }
+  .approval-forms-table-head > span:first-child { overflow:hidden; color:transparent; font-size:0; }
   .approval-form-row { padding-inline:9px; }
   .approval-approver-heading, .approval-form-open > .approval-approver-cell { display:none !important; }
   .approval-despatch-heading, .approval-form-open > .approval-despatch-cell { display:none !important; }
-  .approval-form-open { grid-column:3; grid-template-columns:1.05fr .9fr 1.3fr 1.1fr .9fr; }
-  .approval-forms-table.with-despatch-column .approval-forms-table-head { grid-template-columns:42px 42px 1.05fr .9fr 1.3fr 1.1fr .9fr; }
-  .approval-forms-table.with-despatch-column .approval-form-row { grid-template-columns:42px 42px minmax(0,1fr); }
+  .approval-form-open { grid-column:2; grid-template-columns:1.05fr .9fr 1.3fr 1.1fr .9fr; }
+  .approval-forms-table.with-despatch-column .approval-forms-table-head { grid-template-columns:48px 1.05fr .9fr 1.3fr 1.1fr .9fr; }
+  .approval-forms-table.with-despatch-column .approval-form-row { grid-template-columns:48px minmax(0,1fr); }
   .approval-forms-table.with-despatch-column .approval-form-open { grid-template-columns:1.05fr .9fr 1.3fr 1.1fr .9fr; }
-  .approval-form-pdf { width:36px; height:36px; padding:0; }
-  .approval-form-pdf span, .approval-form-state b { display:none; }
+  .approval-form-state b { display:none; }
   .approval-form-state { display:flex; flex-direction:column; justify-content:center; gap:2px; }
   .approval-form-state i { width:24px; height:24px; }
   .approval-form-state em { display:block !important; max-width:38px; overflow:hidden; color:inherit !important; font-size:8px !important; font-weight:800 !important; line-height:1 !important; text-align:center; white-space:nowrap; }
-  .approval-version-menu { left:calc(100% + 5px); width:min(270px,calc(100vw - 70px)); }
+  .approval-version-menu { left:6px; width:min(290px,calc(100vw - 34px)); }
   .approval-version-menu .approval-version-state { width:25px; height:25px; }
 }
 .source-line {
@@ -5828,13 +5827,15 @@ textarea {
   .approval-forms-table { min-width:0; }
   .approval-forms-table-head { display:none; }
   .approval-form-date-separator { min-height:34px; padding:0 10px; }
-  .approval-form-row { grid-template-columns:38px 38px minmax(0,1fr); gap:6px; min-height:88px; padding:7px 8px; }
-  .approval-form-row:has(.approval-form-print-marker) { grid-template-columns:38px 70px minmax(0,1fr); }
-  .approval-form-open { grid-column:3; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:7px 10px; min-height:72px; padding:4px 0; }
-  .approval-forms-table.with-despatch-column .approval-form-row { grid-template-columns:38px 38px minmax(0,1fr); }
-  .approval-forms-table.with-despatch-column .approval-form-row:has(.approval-form-print-marker) { grid-template-columns:38px 70px minmax(0,1fr); }
+  .approval-form-row { grid-template-columns:54px minmax(0,1fr); gap:7px; min-height:76px; padding:6px 8px; }
+  .approval-form-row:has(.approval-form-print-marker) { grid-template-columns:54px minmax(0,1fr); }
+  .approval-form-open { grid-column:2; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:5px 10px; min-height:64px; padding:2px 0; }
+  .approval-forms-table.with-despatch-column .approval-form-row { grid-template-columns:54px minmax(0,1fr); }
+  .approval-forms-table.with-despatch-column .approval-form-row:has(.approval-form-print-marker) { grid-template-columns:54px minmax(0,1fr); }
   .approval-forms-table.with-despatch-column .approval-form-open { grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
-  .approval-form-open > span:nth-child(3), .approval-form-open > span:nth-child(4) { border-top:1px solid #edf0f4; padding-top:5px; }
+  .approval-form-open > span:nth-child(3), .approval-form-open > span:nth-child(4) { border-top:1px solid #edf0f4; padding-top:4px; }
+  .approval-form-open > span:last-child { display:none; }
+  .approval-form-state em { max-width:54px !important; font-size:8px !important; line-height:1.1 !important; white-space:normal !important; }
   .approval-form-open b { font-size:10px; }
   .approval-form-open small { font-size:8px; }
   .app-page-footer { margin-bottom:8px; padding-inline:8px; font-size:10px; }

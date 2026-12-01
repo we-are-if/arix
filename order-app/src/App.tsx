@@ -8514,14 +8514,13 @@ function ApprovalFormsPage({
       </nav>
       {formsView === "offers" ? <div className={`approval-forms-table ${isUlkuPrintView ? "with-despatch-column" : ""}`}>
         <div className="approval-forms-table-head">
-          <span>PDF</span><span>Durum</span><span>Form / sipariş</span><span>Toplam</span><span>Müşteri</span><span>Satış temsilcisi</span><span className="approval-approver-heading">Onaylayan</span>{isUlkuPrintView && <span className="approval-despatch-heading">İrsaliye no</span>}<span>Belge tarihi</span>
+          <span>Durum</span><span>Form / sipariş</span><span>Toplam</span><span>Müşteri</span><span>Satış temsilcisi</span><span className="approval-approver-heading">Onaylayan</span>{isUlkuPrintView && <span className="approval-despatch-heading">İrsaliye no</span>}<span>Belge tarihi</span>
         </div>
         <div className="approval-form-date-group">
           <div className="approval-form-date-separator"><CalendarDays aria-hidden="true" /><b>Teklif formları</b><span>{searchKey || selectedFormDate ? `${filteredOffers.length} / ${offers.length}` : offers.length} teklif</span></div>
-          {filteredOffers.map((offer) => { const offerForm = offerAsOrder(offer).approvalForm!; return <div className="approval-form-row" key={offer.id}>
-            <span className="approval-form-show-control"><button className="approval-form-pdf" type="button" onClick={() => setShowingOffer(offer)}><Eye aria-hidden="true" /><span>Göster</span></button></span>
+          {filteredOffers.map((offer) => { const offerForm = offerAsOrder(offer).approvalForm!; return <div className="approval-form-row" key={offer.id} role="button" tabIndex={0} onClick={() => setShowingOffer(offer)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setShowingOffer(offer); } }}>
             <span className={`approval-form-state ${offer.status === "rejected" ? "customer-rejected" : offer.status === "approved" ? "customer-approved" : offer.status === "sent" ? "customer-sent" : "draft"}`} title={offer.rejectionReason || undefined}><i>{offer.status === "approved" ? <Check /> : offer.status === "rejected" ? <X /> : null}</i><b>{offer.status === "converted" ? "Siparişe aktarıldı" : offer.status === "approved" ? "Müşteri onayladı" : offer.status === "sent" ? "Müşteriye gönderildi" : offer.status === "rejected" ? "Müşteri reddetti" : "Taslak"}</b></span>
-            <button className="approval-form-open" type="button" onClick={() => setShowingOffer(offer)}>
+            <div className="approval-form-open">
               <span><b>{offer.number}</b><small>{offer.convertedOrderNumber ? `Sipariş: ${offer.convertedOrderNumber}` : "Teklif formu"}</small></span>
               <span className="approval-form-total"><b>{formatMoney(approvalTotals(offerForm).total, offerForm.currency)}</b><small>Teklif toplamı</small></span>
               <span><b>{offer.customerName}</b><small>{offerCustomerContact(offer)}</small></span>
@@ -8529,13 +8528,12 @@ function ApprovalFormsPage({
               <span className="approval-approver-cell"><b>{offer.approvedBy || "—"}</b><small>{offer.approvedAt ? new Date(offer.approvedAt).toLocaleString("tr-TR") : "Teklif aşaması"}</small></span>
               {isUlkuPrintView && <span className="approval-despatch-cell"><b>—</b><small>İrsaliye yok</small></span>}
               <span><b>{new Date(`${String(offer.createdAt).slice(0, 10)}T00:00:00`).toLocaleDateString("tr-TR")}</b><small>{offer.validUntil ? `Geçerlilik: ${new Date(`${offer.validUntil}T00:00:00`).toLocaleDateString("tr-TR")}` : "Geçerlilik tarihi yok"}</small></span>
-            </button>
+            </div>
           </div>; })}
         </div>
         {!filteredOffers.length && <div className="approval-forms-search-empty"><FileText aria-hidden="true" /><b>{offers.length ? "Aramaya uygun teklif bulunamadı" : "Henüz teklif yok"}</b><span>{offers.length ? "Arama metnini veya tarih filtresini değiştirip tekrar deneyin." : "Yeni teklif ile müşteriye gönderilecek formu oluşturabilirsiniz."}</span></div>}
       </div> : <div className={`approval-forms-table ${isUlkuPrintView ? "with-despatch-column" : ""}`}>
         <div className="approval-forms-table-head">
-          <span>PDF</span>
           <span>Durum</span>
           <span>Form / sipariş</span>
           <span>Toplam</span>
@@ -8560,26 +8558,20 @@ function ApprovalFormsPage({
               const submittedAt = approvalSubmittedAt(form);
               const waitLevel = submittedAt ? approvalWaitLevel(submittedAt, nowTick) : "";
               return (
-                <div className="approval-form-row" key={order.id}>
+                <div className="approval-form-row" key={order.id} role="button" tabIndex={0} onMouseEnter={() => {
+                  if (!offer && versions.length === 1 && versions[0].isCurrent) prefetchOrderPdf({ ...order, approvalForm: versions[0].form });
+                }} onClick={() => {
+                  if (offer) { setShowingOffer(offer); return; }
+                  if (versions.length === 1) { onShowPdf(order, versions[0]); return; }
+                  setOpenVersionsId((current) => current === order.id ? "" : order.id);
+                }} onKeyDown={(event) => {
+                  if (event.key !== "Enter" && event.key !== " ") return;
+                  event.preventDefault();
+                  if (offer) { setShowingOffer(offer); return; }
+                  if (versions.length === 1) { onShowPdf(order, versions[0]); return; }
+                  setOpenVersionsId((current) => current === order.id ? "" : order.id);
+                }}>
                   <span className="approval-form-show-control" onClick={(event) => event.stopPropagation()}>
-                    <button className="approval-form-pdf" type="button" onMouseEnter={() => {
-                      if (!offer && versions.length === 1 && versions[0].isCurrent) {
-                        prefetchOrderPdf({ ...order, approvalForm: versions[0].form });
-                      }
-                    }} onClick={() => {
-                      if (offer) {
-                        setShowingOffer(offer);
-                        return;
-                      }
-                      if (versions.length === 1) {
-                        onShowPdf(order, versions[0]);
-                        return;
-                      }
-                      setOpenVersionsId((current) => current === order.id ? "" : order.id);
-                    }} aria-label={versions.length > 1 ? `${form.number} sürümlerini göster` : `${form.number} belgesini göster`}>
-                      <Eye aria-hidden="true" />
-                      <span>Göster</span>
-                    </button>
                     {openVersionsId === order.id && versions.length > 1 && (
                       <span className="approval-version-menu" role="menu">
                         {versions.map((revision) => {
@@ -8616,9 +8608,9 @@ function ApprovalFormsPage({
                         {formatApprovalWait(submittedAt, nowTick)}
                       </em>
                     )}
-                    {isUlkuPrintView && form.status === "approved" && <button type="button" disabled={printStatusBusyId === order.id} className={`approval-form-print-marker ${form.printedByCurrentUser ? "is-printed" : ""}`} title={form.printedByCurrentUser ? `Yazdırıldı${form.printedAtForCurrentUser ? ` · ${new Date(form.printedAtForCurrentUser).toLocaleString("tr-TR")}` : ""}. İşareti kaldırmak için tıklayın.` : "Yazdırılmadı. Yazdırıldı olarak işaretlemek için tıklayın."} aria-label={form.printedByCurrentUser ? "Yazdırıldı işaretini kaldır" : "Yazdırıldı olarak işaretle"} onClick={() => void togglePrinted(order)}><Printer aria-hidden="true" /></button>}
+                    {isUlkuPrintView && form.status === "approved" && <button type="button" disabled={printStatusBusyId === order.id} className={`approval-form-print-marker ${form.printedByCurrentUser ? "is-printed" : ""}`} title={form.printedByCurrentUser ? `Yazdırıldı${form.printedAtForCurrentUser ? ` · ${new Date(form.printedAtForCurrentUser).toLocaleString("tr-TR")}` : ""}. İşareti kaldırmak için tıklayın.` : "Yazdırılmadı. Yazdırıldı olarak işaretlemek için tıklayın."} aria-label={form.printedByCurrentUser ? "Yazdırıldı işaretini kaldır" : "Yazdırıldı olarak işaretle"} onClick={(event) => { event.stopPropagation(); void togglePrinted(order); }}><Printer aria-hidden="true" /></button>}
                   </span>
-                  <button className="approval-form-open" type="button" onClick={() => offer ? setShowingOffer(offer) : onOpen(order)}>
+                  <div className="approval-form-open">
                     <span><b>{form.number}</b><small>{offer ? "Teklif formu" : `${order.number}${order.mergedIntoOrderNumber ? ` · Birleştirme öncesi → ${order.mergedIntoOrderNumber}` : order.mergeUndoneAt ? " · Birleştirme geri alındı · Geçmiş belge" : ""}`}</small></span>
                     <span className="approval-form-total"><b>{formatMoney(approvalTotals(form).total, form.currency)}</b><small>Form toplamı</small></span>
                     <span><b>{form.customerName || order.customerName}</b><small>{form.customerContact || "Müşteri yetkilisi belirtilmedi"}</small></span>
@@ -8626,7 +8618,7 @@ function ApprovalFormsPage({
                     <span className="approval-approver-cell"><b>{form.approvedBy || (form.status === "approved" ? form.updatedBy : "") || "—"}</b><small>{form.approvedAt ? new Date(form.approvedAt).toLocaleString("tr-TR") : ""}</small></span>
                     {isUlkuPrintView && <span className="approval-despatch-cell"><b>{order.withoutDespatch ? "İrsaliyesiz" : order.despatchNumber || "Bekleniyor"}</b><small>{order.despatchReadyAt ? new Date(order.despatchReadyAt).toLocaleString("tr-TR") : ""}</small></span>}
                     <span><b>{new Date(`${formListDate(order)}T00:00:00`).toLocaleDateString("tr-TR")}</b><small>{formListDate(order) !== form.date ? `İlk form: ${new Date(`${form.date}T00:00:00`).toLocaleDateString("tr-TR")}` : form.updatedAt ? new Date(form.updatedAt).toLocaleString("tr-TR") : ""}</small></span>
-                  </button>
+                  </div>
                 </div>
               );
             })}
