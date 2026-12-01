@@ -427,6 +427,9 @@ type ApprovalFormLine = {
   rollCount: number;
   width?: number;
   unitPrice: number;
+  currency?: "TRY" | "USD" | "EUR";
+  exchangeRate?: number;
+  exchangeRateDate?: string;
   discountRate: number;
   vatRate: number;
   unit?: "M2" | "M" | "ROLL" | "BOX" | "BUCKET" | "PCS" | "KG" | "LT" | "ML" | "GR" | "SET" | "PALLET" | "BAG" | "CRATE" | "BUNDLE";
@@ -1905,13 +1908,47 @@ function money(value: number, currency: ApprovalForm["currency"]) {
 function dualMoney(
   value: number,
   form: Pick<ApprovalForm, "currency" | "exchangeRate">,
+  currency: ApprovalForm["currency"] = form.currency,
+  exchangeRate: number = currency === form.currency ? Number(form.exchangeRate) || 0 : 0,
 ) {
-  const primary = formatMoney(value, form.currency);
-  if (form.currency === "TRY") return { primary, local: "" };
+  const primary = formatMoney(value, currency);
+  if (currency === "TRY") return { primary, local: "" };
   return {
     primary,
-    local: formatMoney(value * (Number(form.exchangeRate) || 0), "TRY"),
+    local: formatMoney(value * exchangeRate, "TRY"),
   };
+}
+
+function approvalLineCurrency(line: ApprovalFormLine, form: Pick<ApprovalForm, "currency">): ApprovalForm["currency"] {
+  return line.currency ?? form.currency;
+}
+
+function approvalLineExchangeRate(line: ApprovalFormLine, form: Pick<ApprovalForm, "currency" | "exchangeRate">) {
+  const currency = approvalLineCurrency(line, form);
+  if (currency === "TRY") return 1;
+  if (line.currency && Number(line.exchangeRate) > 0) return Number(line.exchangeRate);
+  return currency === form.currency ? Number(form.exchangeRate) || 0 : 0;
+}
+
+function approvalUsedRates(form: ApprovalForm) {
+  const seen = new Set<string>();
+  return form.lines.reduce<Array<{ currency: ApprovalForm["currency"]; rate: number; date?: string; custom: boolean }>>((rates, line) => {
+    const currency = approvalLineCurrency(line, form);
+    const rate = approvalLineExchangeRate(line, form);
+    const date = line.currency ? line.exchangeRateDate : form.exchangeRateDate;
+    const key = `${currency}:${rate}:${date || ""}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      rates.push({ currency, rate, date, custom: Boolean(line.currency) });
+    }
+    return rates;
+  }, []);
+}
+
+function approvalRateSummary(form: ApprovalForm) {
+  const rates = approvalUsedRates(form);
+  if (!rates.length) return form.currency === "TRY" ? "TRY · 1" : `${form.currency} · ${Number(form.exchangeRate || 0).toLocaleString("tr-TR", { maximumFractionDigits: 4 })}`;
+  return rates.map(({ currency, rate }) => `${currency} · ${Number(rate || 0).toLocaleString("tr-TR", { maximumFractionDigits: 4 })}`).join(" / ");
 }
 
 function approvalTotals(form: ApprovalForm) {
@@ -1925,7 +1962,20 @@ function approvalTotals(form: ApprovalForm) {
     const net = gross * (1 - line.discountRate / 100);
     const discountedNet = net * (1 - overallDiscountRate / 100);
     const vat = form.vatIncluded ? 0 : discountedNet * (line.vatRate / 100);
-    return { net, vat, total: net + vat };
+    const currency = approvalLineCurrency(line, form);
+    const exchangeRate = approvalLineExchangeRate(line, form);
+    const formRate = form.currency === "TRY" ? 1 : Number(form.exchangeRate) || 0;
+    const conversionFactor = formRate > 0 ? exchangeRate / formRate : 0;
+    return {
+      net: net * conversionFactor,
+      vat: vat * conversionFactor,
+      total: (net + vat) * conversionFactor,
+      sourceNet: net,
+      sourceVat: vat,
+      sourceTotal: net + vat,
+      currency,
+      exchangeRate,
+    };
   });
   const subtotal = lines.reduce((sum, line) => sum + line.net, 0);
   const overallDiscount = subtotal * (overallDiscountRate / 100);
@@ -19025,8 +19075,10 @@ function ApprovalFormEditor({
   // Kur, belgenin yurtiçi/yurtdışı olmasına göre değil para birimine göre belirlenir.
   // Önceki koşul proforma/commercial belgeleri doğrudan "hazır" kabul edip USD/EUR
   // için TCMB isteğini hiç başlatmıyordu.
-  const rateReady = form.currency === "TRY" ||
+  const primaryRateReady = form.currency === "TRY" ||
     ((rateStatus.key === rateKey && rateStatus.ready || hasSavedRate && rateKey === savedRateKey && rateRefresh === 0) && Number(form.exchangeRate) > 0);
+  const lineRatesReady = form.lines.every((line) => approvalLineExchangeRate(line, form) > 0);
+  const rateReady = primaryRateReady && lineRatesReady;
   const totals = useMemo(() => approvalTotals(form), [form]);
   const effectiveLines = useMemo(() => {
     if (form.documentType !== "packing_list") return form.lines;
@@ -19313,6 +19365,29 @@ function ApprovalFormEditor({
         })(), ...patch } : line,
       ),
     }));
+  const changeLineCurrency = async (index: number, value: string) => {
+    setError("");
+    if (!value) {
+      updateLine(index, { currency: undefined, exchangeRate: undefined, exchangeRateDate: undefined });
+      return;
+    }
+    const currency = value as ApprovalForm["currency"];
+    if (currency === "TRY") {
+      updateLine(index, { currency, exchangeRate: 1, exchangeRateDate: effectiveRateDate });
+      return;
+    }
+    if (currency === form.currency && Number(form.exchangeRate) > 0) {
+      updateLine(index, { currency, exchangeRate: Number(form.exchangeRate), exchangeRateDate: form.exchangeRateDate || effectiveRateDate });
+      return;
+    }
+    updateLine(index, { currency, exchangeRate: 0, exchangeRateDate: effectiveRateDate });
+    try {
+      const result = await requestOrderRate(currency, effectiveRateDate);
+      updateLine(index, { currency, exchangeRate: result.rate, exchangeRateDate: result.date });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : `${currency} kuru alınamadı.`);
+    }
+  };
   const addManualExportLine = () => setForm((current) => ({
     ...current,
     lines: [...current.lines, {
@@ -20257,7 +20332,7 @@ function ApprovalFormEditor({
           {editorTab === "products" && <div className="approval-tab-panel">
           {!isPackingList && (
             <div className="approval-quick-meta-bar">
-              <span><b>{form.currency}</b>{!isProforma && form.currency !== "TRY" ? ` · Kur: ${Number(form.exchangeRate || 0).toLocaleString("tr-TR", { maximumFractionDigits: 4 })}` : ""}</span>
+              <span><b>{form.currency}</b>{!isProforma ? ` · Kurlar: ${approvalRateSummary(form)}` : ""}</span>
               <span>{form.vatIncluded ? "KDV Dâhil" : "KDV Hariç"}</span>
               <span>{form.customerName || order.customerName}</span>
             </div>
@@ -20610,6 +20685,8 @@ function ApprovalFormEditor({
               const useTurkishLabels = !isProforma || isPackingList;
               const unitMap = useTurkishLabels ? domesticUnitLabels : exportUnitLabels;
               const showWidthField = !(externalLine && line.unit !== "M2");
+              const lineCurrency = approvalLineCurrency(line, form);
+              const lineExchangeRate = approvalLineExchangeRate(line, form);
               return (
                 <div
                   className={`approval-line ${externalLine ? "is-manual-line" : ""}`}
@@ -20777,7 +20854,7 @@ function ApprovalFormEditor({
                     </div>
                   ) : (
                     <div className="approval-line-inputs-container">
-                      <div className={`approval-line-grid ${showWidthField ? "has-width" : "no-width"}`}>
+                      <div className={`approval-line-grid has-currency ${showWidthField ? "has-width" : "no-width"}`}>
                         {showWidthField && (
                           <label className="approval-input-box">
                             <span className="approval-box-label">{isProforma ? "Width (m)" : "En (m)"}</span>
@@ -20799,7 +20876,7 @@ function ApprovalFormEditor({
                               ? (isProforma
                                   ? `Price (${approvalLineHasPackageContent(line) && approvalLineUsesContentPrice(line) ? exportUnitLabels[approvalLineInnerUnit(line) ?? "PCS"] : exportUnitLabels[line.unit ?? "PCS"]})`
                                   : `Fiyat (${domesticUnitLabels[approvalLineInnerUnit(line) ?? "PCS"] ?? domesticUnitLabels[line.unit ?? "PCS"]})`)
-                              : isProforma ? `Unit Price (${form.currency}/m²)` : `Birim Fiyat (${form.currency}/m²)`}
+                              : isProforma ? `Unit Price (${lineCurrency}/m²)` : `Birim Fiyat (${lineCurrency}/m²)`}
                           </span>
                           <input
                             aria-label={isProforma ? "Unit price" : "Birim fiyatı"}
@@ -20812,6 +20889,32 @@ function ApprovalFormEditor({
                             onChange={(event) => updateLine(index, { unitPrice: Number(event.target.value) })}
                           />
                         </label>
+
+                        <label className="approval-input-box approval-line-currency-field">
+                          <span className="approval-box-label">{isProforma ? "Currency" : "Döviz"}</span>
+                          <select
+                            value={line.currency ?? ""}
+                            onChange={(event) => void changeLineCurrency(index, event.target.value)}
+                          >
+                            <option value="">{isProforma ? `Main (${form.currency})` : `Ana döviz (${form.currency})`}</option>
+                            <option value="TRY">TRY</option>
+                            <option value="USD">USD</option>
+                            <option value="EUR">EUR</option>
+                          </select>
+                        </label>
+
+                        {line.currency && lineCurrency !== "TRY" && (
+                          <label className="approval-input-box approval-line-rate-field">
+                            <span className="approval-box-label">{isProforma ? "Rate to TRY" : "TRY kuru"}</span>
+                            <input
+                              type="number"
+                              min="0.0001"
+                              step="0.0001"
+                              value={line.exchangeRate || ""}
+                              onChange={(event) => updateLine(index, { exchangeRate: Number(event.target.value), exchangeRateDate: line.exchangeRateDate || effectiveRateDate })}
+                            />
+                          </label>
+                        )}
 
                         <label className="approval-input-box">
                           <span className="approval-box-label">{isProforma ? "Discount %" : "İskonto %"}</span>
@@ -20846,16 +20949,16 @@ function ApprovalFormEditor({
                             <span className="approval-rate-val">
                               {(() => {
                                 const unitSuffix = externalLine ? (approvalLineHasPackageContent(line) && approvalLineUsesContentPrice(line) ? domesticUnitLabels[approvalLineInnerUnit(line) ?? "PCS"] : domesticUnitLabels[line.unit ?? "PCS"]) : "m²";
-                                return form.currency === "TRY"
+                                return lineCurrency === "TRY"
                                   ? `${formatMoney(line.unitPrice, "TRY")} / ${unitSuffix}`
-                                  : `${formatMoney(line.unitPrice, form.currency)} × ${Number(form.exchangeRate || 0).toLocaleString("tr-TR", { maximumFractionDigits: 4 })} = ${formatMoney(line.unitPrice * (Number(form.exchangeRate) || 0), "TRY")} / ${unitSuffix}`;
+                                  : `${formatMoney(line.unitPrice, lineCurrency)} × ${Number(lineExchangeRate || 0).toLocaleString("tr-TR", { maximumFractionDigits: 4 })} = ${formatMoney(line.unitPrice * lineExchangeRate, "TRY")} / ${unitSuffix}`;
                               })()}
                             </span>
                           </div>
                         ) : <div />}
 
                         <label className="approval-final-amount-box">
-                          <span className="approval-box-label">{isProforma ? "Line Total" : "Satır Toplamı (KDV & İsk. dâhil)"} ({form.currency}):</span>
+                          <span className="approval-box-label">{isProforma ? "Line Total" : "Satır Toplamı (KDV & İsk. dâhil)"} ({lineCurrency}):</span>
                           <input
                             aria-label={isProforma ? "Final amount" : "Satır toplamı"}
                             disabled={approvalLineBillableQuantity(line) <= 0 || Number(line.discountRate) >= 100 || finalMultiplier <= 0}
@@ -21081,7 +21184,7 @@ function ApprovalFormEditor({
                 <div><ApprovalIcon kind="calendar" /><span><small>{form.documentType === "commercial_invoice" || form.documentType === "packing_list" ? "SHIPMENT DATE" : (isProforma ? "ISSUE DATE" : "BELGE TARİHİ")}</small><b>{form.documentType === "commercial_invoice" || form.documentType === "packing_list" ? (form.shipmentDate || form.date) : form.date}</b>{(form.documentType === "commercial_invoice" || form.documentType === "packing_list") && form.date ? <em>Proforma date: {form.date}</em> : null}</span></div>
                 <div><ApprovalIcon kind="representative" /><span><small>{isProforma ? "SALES REPRESENTATIVE" : "SATIŞ TEMSİLCİSİ"}</small><b>{form.salesRepresentative || "-"}</b></span></div>
                 <div><ApprovalIcon kind="source" /><span><small>{isProforma ? "INVOICE NUMBER" : "KAYNAK"}</small><b>{isProforma ? (form.invoiceNumber || "-") : "ERSA DEPO"}</b></span></div>
-                <div><ApprovalIcon kind="currency" /><span><small>{isProforma ? "CURRENCY" : "KUR"}</small><b>{isProforma ? form.currency : (form.currency === "TRY" ? "TL · 1" : `${form.currency} · ${form.exchangeRate}`)}</b>{!isProforma && form.currency !== "TRY" && ratePublicationDate && <em>({ratePublicationDate})</em>}</span></div>
+                <div className="approval-rates-summary"><ApprovalIcon kind="currency" /><span><small>{isProforma ? "CURRENCY / RATES" : "KURLAR"}</small><b>{approvalRateSummary(form)}</b>{approvalUsedRates(form).some((rate) => rate.date) && <em>{[...new Set(approvalUsedRates(form).map((rate) => rate.date).filter(Boolean))].join(" / ")}</em>}</span></div>
               </div>
               <div className="approval-company-panel">
                 <strong>{isProforma ? "BUYER INFORMATION" : "MÜŞTERİ BİLGİLERİ"}</strong>
@@ -21144,8 +21247,10 @@ function ApprovalFormEditor({
                   const squareMeters =
                     line.quantity * (Number(line.width) || 1.42);
                   const exportUnit = line.unit ?? "M2";
-                  const price = dualMoney(line.unitPrice, form);
-                  const total = dualMoney(totals.lines[index].net, form);
+                  const lineCurrency = approvalLineCurrency(line, form);
+                  const lineExchangeRate = approvalLineExchangeRate(line, form);
+                  const price = dualMoney(line.unitPrice, form, lineCurrency, lineExchangeRate);
+                  const total = dualMoney(totals.lines[index].sourceNet, form, lineCurrency, lineExchangeRate);
                   return (
                     <tr key={index}>
                       <td>{index + 1}</td>

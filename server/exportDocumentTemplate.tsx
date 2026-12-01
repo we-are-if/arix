@@ -26,13 +26,47 @@ function formatMoney(value: number, currency: ApprovalForm["currency"]) {
 function dualMoney(
   value: number,
   form: Pick<ApprovalForm, "currency" | "exchangeRate">,
+  currency = form.currency,
+  exchangeRate = currency === form.currency ? Number(form.exchangeRate) || 0 : 0,
 ) {
-  const primary = formatMoney(value, form.currency);
-  if (form.currency === "TRY") return { primary, local: "" };
+  const primary = formatMoney(value, currency);
+  if (currency === "TRY") return { primary, local: "" };
   return {
     primary,
-    local: formatMoney(value * (Number(form.exchangeRate) || 0), "TRY"),
+    local: formatMoney(value * exchangeRate, "TRY"),
   };
+}
+
+function approvalLineCurrency(line, form) {
+  return line.currency ?? form.currency;
+}
+
+function approvalLineExchangeRate(line, form) {
+  const currency = approvalLineCurrency(line, form);
+  if (currency === "TRY") return 1;
+  if (line.currency && Number(line.exchangeRate) > 0) return Number(line.exchangeRate);
+  return currency === form.currency ? Number(form.exchangeRate) || 0 : 0;
+}
+
+function approvalUsedRates(form) {
+  const seen = new Set();
+  return form.lines.reduce((rates, line) => {
+    const currency = approvalLineCurrency(line, form);
+    const rate = approvalLineExchangeRate(line, form);
+    const date = line.currency ? line.exchangeRateDate : form.exchangeRateDate;
+    const key = `${currency}:${rate}:${date || ""}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      rates.push({ currency, rate, date });
+    }
+    return rates;
+  }, []);
+}
+
+function approvalRateSummary(form) {
+  const rates = approvalUsedRates(form);
+  if (!rates.length) return form.currency === "TRY" ? "TRY · 1" : `${form.currency} · ${Number(form.exchangeRate || 0).toLocaleString("tr-TR", { maximumFractionDigits: 4 })}`;
+  return rates.map(({ currency, rate }) => `${currency} · ${Number(rate || 0).toLocaleString("tr-TR", { maximumFractionDigits: 4 })}`).join(" / ");
 }
 
 function approvalTotals(form: ApprovalForm) {
@@ -46,7 +80,11 @@ function approvalTotals(form: ApprovalForm) {
     const net = gross * (1 - line.discountRate / 100);
     const discountedNet = net * (1 - overallDiscountRate / 100);
     const vat = form.vatIncluded ? 0 : discountedNet * (line.vatRate / 100);
-    return { net, vat, total: net + vat };
+    const currency = approvalLineCurrency(line, form);
+    const exchangeRate = approvalLineExchangeRate(line, form);
+    const formRate = form.currency === "TRY" ? 1 : Number(form.exchangeRate) || 0;
+    const conversionFactor = formRate > 0 ? exchangeRate / formRate : 0;
+    return { net: net * conversionFactor, vat: vat * conversionFactor, total: (net + vat) * conversionFactor, sourceNet: net, sourceVat: vat, sourceTotal: net + vat, currency, exchangeRate };
   });
   const subtotal = lines.reduce((sum, line) => sum + line.net, 0);
   const overallDiscount = subtotal * (overallDiscountRate / 100);
@@ -215,7 +253,7 @@ export function exportHtml(order, saved, printSettings, products=[]) {
  const sourceItems=Array.isArray(order.items)?order.items:[];
  const matches=matchOrderFormItems(form.lines,sourceItems);
  form.lines=form.lines.map((line,index)=> {
-   if (Number(line.rollCount)>0) return line;
+   if (line.backupManual || Number(line.rollCount)>0) return line;
    const source=sourceItems[matches[index]];
    const rolls=Number(source?.preparedRollCount)>0?Number(source.preparedRollCount):Number(source?.orderedRollCount)||0;
    return {...line,rollCount:rolls};
@@ -240,6 +278,7 @@ export function exportHtml(order, saved, printSettings, products=[]) {
  const exportExtraChargeLabel=form.extraChargeLabel?.trim().toLocaleLowerCase('tr-TR')==='nakliye / ek ücret'?'Freight / additional charge':form.extraChargeLabel;
  const exportDocumentTitle=isCommercialInvoice?'Commercial Invoice':isPackingList?'Packing List':'Proforma Invoice';
  const content=renderToStaticMarkup(<article className={`approval-paper ${!isMultiPage ? 'is-single-page-fit' : 'is-multi-page'}`} lang={isProforma ? "en" : "tr"}>
+            <div className="approval-page-sheet approval-page-sheet-1">
             <header className="approval-paper-header">
               <div className="approval-brand-bar">
                 <div className="approval-company-identity">
@@ -305,7 +344,7 @@ export function exportHtml(order, saved, printSettings, products=[]) {
                 <div><ApprovalIcon kind="calendar" /><span><small>{form.documentType === "commercial_invoice" || form.documentType === "packing_list" ? "SHIPMENT DATE" : (isProforma ? "ISSUE DATE" : "BELGE TARİHİ")}</small><b>{form.documentType === "commercial_invoice" || form.documentType === "packing_list" ? (form.shipmentDate || form.date) : form.date}</b>{(form.documentType === "commercial_invoice" || form.documentType === "packing_list") && form.date ? <em>Proforma date: {form.date}</em> : null}</span></div>
                 <div><ApprovalIcon kind="representative" /><span><small>{isProforma ? "SALES REPRESENTATIVE" : "SATIŞ TEMSİLCİSİ"}</small><b>{form.salesRepresentative || "-"}</b></span></div>
                 <div><ApprovalIcon kind="source" /><span><small>{isProforma ? "INVOICE NUMBER" : "KAYNAK"}</small><b>{isProforma ? (form.invoiceNumber || "-") : "ERSA DEPO"}</b></span></div>
-                <div><ApprovalIcon kind="currency" /><span><small>{isProforma ? "CURRENCY" : "KUR"}</small><b>{isProforma ? form.currency : (form.currency === "TRY" ? "TL · 1" : `${form.currency} · ${form.exchangeRate}`)}</b>{!isProforma && form.currency !== "TRY" && ratePublicationDate && <em>({ratePublicationDate})</em>}</span></div>
+                <div className="approval-rates-summary"><ApprovalIcon kind="currency" /><span><small>{isProforma ? "CURRENCY / RATES" : "KURLAR"}</small><b>{approvalRateSummary(form)}</b>{approvalUsedRates(form).some((rate) => rate.date) && <em>{[...new Set(approvalUsedRates(form).map((rate) => rate.date).filter(Boolean))].join(" / ")}</em>}</span></div>
               </div>
               <div className="approval-company-panel">
                 <strong>{isProforma ? "BUYER INFORMATION" : "MÜŞTERİ BİLGİLERİ"}</strong>
@@ -364,12 +403,14 @@ export function exportHtml(order, saved, printSettings, products=[]) {
                   const catalogLine = products.some((product) =>
                     (line.productId != null && String(product.id) === String(line.productId)) ||
                     (Boolean(line.productCode?.trim()) && [product.code, product.sku].some((code) => code?.trim().toLocaleUpperCase("tr") === line.productCode.trim().toLocaleUpperCase("tr"))));
-                  const showExternalUnits = line.manual === true && !catalogLine;
+                  const showExternalUnits = line.manual === true && (line.backupManual || !catalogLine);
                   const squareMeters =
                     line.quantity * (Number(line.width) || 1.42);
                   const exportUnit = line.unit ?? "M2";
-                  const price = dualMoney(line.unitPrice, form);
-                  const total = dualMoney(totals.lines[index].net, form);
+                  const lineCurrency = approvalLineCurrency(line, form);
+                  const lineExchangeRate = approvalLineExchangeRate(line, form);
+                  const price = dualMoney(line.unitPrice, form, lineCurrency, lineExchangeRate);
+                  const total = dualMoney(totals.lines[index].sourceNet, form, lineCurrency, lineExchangeRate);
                   return (
                     <tr key={index}>
                       <td>{index + 1}</td>
@@ -404,14 +445,12 @@ export function exportHtml(order, saved, printSettings, products=[]) {
                     </tr>
                   );
                 })}
-              </tbody>
-              {isPackingList && <tfoot className="approval-packing-totals">
-                <tr>
+                {isPackingList && <tr className="approval-packing-totals">
                   <td colSpan={4}><b>TOTAL WEIGHT</b><small>{packingDistribution.length} pallets · {packingDistribution.reduce((sum, value) => sum + value, 0)} rolls</small></td>
                   <td><small>Total net</small><b>{packingTotalNetWeight.toLocaleString("tr-TR", { maximumFractionDigits: 2 })} kg</b></td>
                   <td><small>Total gross</small><b>{packingTotalGrossWeight.toLocaleString("tr-TR", { maximumFractionDigits: 2 })} kg</b></td>
-                </tr>
-              </tfoot>}
+                </tr>}
+              </tbody>
             </table>
             {isMultiPage && (
               <footer className="approval-page-footer approval-page-1-footer">
@@ -420,6 +459,8 @@ export function exportHtml(order, saved, printSettings, products=[]) {
                 <span>{isProforma ? "Secure document management" : "Güvenli belge yönetimi"} &nbsp; | &nbsp; {new Date(form.date).getFullYear() || new Date().getFullYear()}</span>
               </footer>
             )}
+            </div>
+            <div className="approval-page-sheet approval-page-sheet-2">
             {isMultiPage && (
               <div className="approval-running-header">
                 <div className="approval-running-brand">
@@ -605,6 +646,7 @@ export function exportHtml(order, saved, printSettings, products=[]) {
               <span className="approval-footer-page-tag">{isMultiPage ? (isProforma ? "Page 2 / 2" : "Sayfa 2 / 2") : (isProforma ? "Page 1 / 1" : "Sayfa 1 / 1")}</span>
               <span>{isProforma ? "Secure document management" : "Güvenli belge yönetimi"} &nbsp; | &nbsp; {new Date(form.date).getFullYear() || new Date().getFullYear()}</span>
             </footer>
+            </div>
           </article>);
  return '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>'+exportDocumentTitle+'</title><style>'+css+' body { background: #fff !important; } </style></head><body>'+content+'</body></html>';
 }
