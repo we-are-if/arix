@@ -391,6 +391,17 @@ type OrderAudit = {
   at: string;
   reason?: string;
 };
+type OrderActivityKind = "created" | "edit" | "form" | "delivery" | "note" | "restore" | "system";
+type OrderActivityItem = {
+  id: string;
+  kind: OrderActivityKind;
+  title: string;
+  detail?: string;
+  by: string;
+  at: string;
+  reason?: string;
+  orderNumber?: string;
+};
 type OrderAttachment = {
   id: string;
   kind: "orderForm" | "despatch" | "deliveryProof";
@@ -728,7 +739,7 @@ type Order = {
   draftUpdatedAt?: string;
   draftUpdatedBy?: string;
   activeEditors?: Array<{ id?: string; name: string }>;
-  history?: Array<{ status: Status; at: string; by: string }>;
+  history?: Array<{ status: Status; at: string; by: string; reason?: string }>;
   audit?: OrderAudit[];
   deletedAt?: string;
   deletedBy?: string;
@@ -15454,6 +15465,143 @@ function InactiveOrderDetail({ order, language, onOpenContextMenu }: { order: Or
   );
 }
 
+function activityQuantityLabel(order: Order) {
+  const totals = safeItems(order).reduce((sum, item) => ({
+    quantity: sum.quantity + Math.max(0, Number(item.preparedQuantity ?? item.quantity) || 0),
+    rolls: sum.rolls + Math.max(0, Math.trunc(Number(item.preparedRollCount ?? item.orderedRollCount) || 0)),
+  }), { quantity: 0, rolls: 0 });
+  const parts = [];
+  if (totals.quantity > 0) parts.push(`${totals.quantity.toLocaleString("tr-TR", { maximumFractionDigits: 3 })} mt`);
+  if (totals.rolls > 0) parts.push(`${totals.rolls.toLocaleString("tr-TR")} rulo`);
+  return parts.join(" · ") || `${safeItems(order).length} ürün`;
+}
+
+function auditActivityInfo(entry: OrderAudit, orderNumber?: string): Omit<OrderActivityItem, "id" | "by" | "at" | "reason" | "orderNumber"> {
+  const statusLabel = (value?: string | number | null) => value
+    ? statusMeta[String(value) as Status]?.label || String(value)
+    : "-";
+  const value = entry.newValue == null ? "" : String(entry.newValue);
+  const oldValue = entry.oldValue == null ? "" : String(entry.oldValue);
+  const actions: Record<string, Omit<OrderActivityItem, "id" | "by" | "at" | "reason" | "orderNumber">> = {
+    created: { kind: "created", title: "Sipariş oluşturuldu", detail: "Yeni sipariş kaydı açıldı." },
+    createdFromOffer: { kind: "created", title: "Tekliften siparişe aktarıldı", detail: value ? `${value} numaralı teklif kullanıldı.` : undefined },
+    restored: { kind: "restore", title: "Silinen sipariş geri yüklendi", detail: "Sipariş yeniden aktif akışa döndü." },
+    deleted: { kind: "restore", title: "Sipariş silindi", detail: "Sipariş çöp kutusuna taşındı." },
+    status: { kind: entry.newValue === "delivered" ? "delivery" : "system", title: `Durum değişti: ${statusLabel(entry.oldValue)} → ${statusLabel(entry.newValue)}` },
+    orderEdited: { kind: "edit", title: "Sipariş düzenlendi", detail: "Müşteri, not veya ürün bilgileri güncellendi." },
+    customerNameEdited: { kind: "edit", title: "Müşteri bilgisi değiştirildi", detail: `${oldValue || "-"} → ${value || "-"}` },
+    orderItemEdited: { kind: "edit", title: `${entry.productName || "Ürün"} düzenlendi`, detail: value || undefined },
+    orderItemRemoved: { kind: "edit", title: `${entry.productName || "Ürün"} siparişten çıkarıldı`, detail: oldValue || undefined },
+    itemsAppended: { kind: "edit", title: "Siparişe ürün eklendi", detail: value || undefined },
+    orderNoteEdited: { kind: "note", title: oldValue === "-" ? "Sipariş notu eklendi" : "Sipariş notu güncellendi", detail: value || "Not kaldırıldı." },
+    draftSaved: { kind: "edit", title: "Hazırlama taslağı kaydedildi" },
+    preparedQuantity: { kind: "edit", title: `${entry.productName || "Ürün"} hazırlanan miktarı güncellendi`, detail: `${oldValue || "-"} → ${value || "-"} mt` },
+    preparedRollCount: { kind: "edit", title: `${entry.productName || "Ürün"} rulo sayısı güncellendi`, detail: `${oldValue || "-"} → ${value || "-"} rulo` },
+    preparedCorrection: { kind: "edit", title: "Hazır ürün bilgisi düzeltildi", detail: value || undefined },
+    partialReady: { kind: "delivery", title: "Kısmi hazırlık tamamlandı", detail: value || undefined },
+    partialReadyCreated: { kind: "delivery", title: "Kısmi teslimat siparişi oluşturuldu" },
+    partialDeliveryCreated: { kind: "delivery", title: "Kısmi teslimat kaydı oluşturuldu", detail: value || undefined },
+    orderSplit: { kind: "delivery", title: "Sipariş iki teslimat parçasına ayrıldı", detail: value || undefined },
+    despatchReady: { kind: "delivery", title: "Teslimata gönderildi", detail: value ? `İrsaliye: ${value}` : "Sipariş sevk için hazırlandı." },
+    despatchRevoked: { kind: "restore", title: "Teslimata gönderme geri alındı" },
+    deliveryNote: { kind: "note", title: "Teslimat notu güncellendi", detail: value || undefined },
+    approvalFormSubmitted: { kind: "form", title: "Sipariş formu onaya gönderildi", detail: value || undefined },
+    approvalFormApproved: { kind: "form", title: "Sipariş formu onaylandı", detail: value || undefined },
+    approvalFormRejected: { kind: "form", title: "Sipariş formu reddedildi", detail: value || undefined },
+    approvalFormWithdrawn: { kind: "restore", title: "Sipariş formu onayı geri çekildi", detail: value || undefined },
+    approvalFormDraftSaved: { kind: "form", title: "Sipariş formu taslağı kaydedildi", detail: value || undefined },
+    attachmentUploaded: { kind: "form", title: "Belge yüklendi", detail: value || undefined },
+    attachmentDeleted: { kind: "restore", title: "Belge silindi", detail: oldValue || value || undefined },
+    attachmentRestored: { kind: "restore", title: "Silinen belge geri yüklendi", detail: value || undefined },
+    orderArchived: { kind: "system", title: "Sipariş arşivlendi" },
+    orderUnarchived: { kind: "restore", title: "Sipariş yeniden aktife alındı" },
+    orderDeliveryDeferred: { kind: "delivery", title: "Teslimat bekleyenlere aktarıldı", detail: value || undefined },
+    deliveryWaitingReleased: { kind: "delivery", title: "Teslimat bekleyenden siparişe aktarıldı", detail: value || undefined },
+    readyMergeUndone: { kind: "restore", title: "Birleştirme geri alındı" },
+    changeCardCancelled: { kind: "restore", title: "Değişiklik işlemi iptal edildi ve ürünler geri döndü", detail: value || undefined },
+  };
+  return actions[entry.action] || {
+    kind: "system",
+    title: "Sipariş hareketi kaydedildi",
+    detail: [orderNumber, entry.productName, value].filter(Boolean).join(" · ") || entry.action,
+  };
+}
+
+function buildOrderActivityTimeline(rootOrder: Order, relatedOrders: Order[]): OrderActivityItem[] {
+  const events: OrderActivityItem[] = [];
+  const add = (event: OrderActivityItem) => {
+    if (!event.at) return;
+    const duplicate = events.some((candidate) =>
+      candidate.title === event.title
+      && candidate.by === event.by
+      && Math.abs(new Date(candidate.at).getTime() - new Date(event.at).getTime()) < 1500,
+    );
+    if (!duplicate) events.push(event);
+  };
+  add({ id: `created-${rootOrder.id}`, kind: "created", title: rootOrder.quoteNumber ? "Tekliften siparişe aktarıldı" : "Sipariş oluşturuldu", detail: rootOrder.quoteNumber ? `${rootOrder.quoteNumber} numaralı teklif kullanıldı.` : `${safeItems(rootOrder).length} ürünle kayıt açıldı.`, by: rootOrder.createdBy || "-", at: rootOrder.createdAt, orderNumber: rootOrder.number });
+  if (rootOrder.note) add({ id: `initial-note-${rootOrder.id}`, kind: "note", title: "İlk sipariş notu eklendi", detail: rootOrder.note, by: rootOrder.createdBy || "-", at: rootOrder.createdAt, orderNumber: rootOrder.number });
+  for (const candidate of [rootOrder, ...relatedOrders]) {
+    for (const entry of candidate.audit || []) {
+      const info = auditActivityInfo(entry, candidate.number);
+      add({ id: `${candidate.id}-${entry.id}`, ...info, by: entry.by || "-", at: entry.at, reason: entry.reason, orderNumber: candidate.number });
+    }
+    for (const [historyIndex, entry] of (candidate.history || []).entries()) {
+      const matchingAudit = (candidate.audit || []).some((audit) =>
+        audit.action === "status"
+        && String(audit.newValue) === String(entry.status)
+        && Math.abs(new Date(audit.at).getTime() - new Date(entry.at).getTime()) < 1500,
+      );
+      if (!matchingAudit) add({
+        id: `history-${candidate.id}-${historyIndex}`,
+        kind: entry.status === "delivered" ? "delivery" : "system",
+        title: `Durum: ${statusMeta[entry.status]?.label || entry.status}`,
+        detail: entry.reason,
+        by: entry.by || "-",
+        at: entry.at,
+        orderNumber: candidate.number,
+      });
+    }
+    const form = candidate.approvalForm;
+    if (form?.submittedAt && !(candidate.audit || []).some((entry) => entry.action === "approvalFormSubmitted")) add({ id: `form-submitted-${candidate.id}`, kind: "form", title: "Sipariş formu onaya gönderildi", detail: form.number, by: form.submittedBy || form.updatedBy || "-", at: form.submittedAt, orderNumber: candidate.number });
+    if (form?.approvedAt && !(candidate.audit || []).some((entry) => entry.action === "approvalFormApproved")) add({ id: `form-approved-${candidate.id}`, kind: "form", title: "Sipariş formu onaylandı", detail: form.number, by: form.approvedBy || "-", at: form.approvedAt, orderNumber: candidate.number });
+    if (form?.rejectedAt && !(candidate.audit || []).some((entry) => entry.action === "approvalFormRejected")) add({ id: `form-rejected-${candidate.id}`, kind: "form", title: "Sipariş formu reddedildi", detail: form.rejectionReason || form.number, by: form.rejectedBy || "-", at: form.rejectedAt, orderNumber: candidate.number });
+    if (candidate.despatchReadyAt && !(candidate.audit || []).some((entry) => entry.action === "despatchReady")) add({ id: `despatch-${candidate.id}`, kind: "delivery", title: "Teslimata gönderildi", detail: candidate.despatchNumber ? `İrsaliye: ${candidate.despatchNumber}` : "İrsaliyesiz teslimat için hazırlandı.", by: candidate.despatchReadyBy || candidate.preparedBy || "-", at: candidate.despatchReadyAt, orderNumber: candidate.number });
+    if (candidate.deliveredAt) add({ id: `delivered-${candidate.id}`, kind: "delivery", title: "Teslim edildi", detail: activityQuantityLabel(candidate), by: candidate.deliveredBy || "-", at: candidate.deliveredAt, orderNumber: candidate.number });
+  }
+  return events.sort((left, right) => String(right.at).localeCompare(String(left.at)));
+}
+
+function OrderActivityTimeline({ events }: { events: OrderActivityItem[] }) {
+  const iconFor = (kind: OrderActivityKind) => {
+    if (kind === "created") return <Plus aria-hidden="true" />;
+    if (kind === "edit") return <Pencil aria-hidden="true" />;
+    if (kind === "form") return <FileText aria-hidden="true" />;
+    if (kind === "delivery") return <Truck aria-hidden="true" />;
+    if (kind === "note") return <NotepadText aria-hidden="true" />;
+    if (kind === "restore") return <RotateCcw aria-hidden="true" />;
+    return <ListChecks aria-hidden="true" />;
+  };
+  return (
+    <section className="order-activity-panel" aria-label="Sipariş hareketleri">
+      <header>
+        <div><small>SİPARİŞ ZAMAN ÇİZELGESİ</small><h3>Hareketler</h3></div>
+        <span>{events.length} kayıt</span>
+      </header>
+      {events.length ? <div className="order-activity-list">
+        {events.map((event) => <article className={`order-activity-item kind-${event.kind}`} key={event.id}>
+          <i>{iconFor(event.kind)}</i>
+          <div>
+            <div className="order-activity-heading"><b>{event.title}</b>{event.orderNumber && <em>{event.orderNumber}</em>}</div>
+            {event.detail && <p>{event.detail}</p>}
+            {event.reason && <p className="order-activity-reason">Neden: {event.reason}</p>}
+            <small><strong>{event.by}</strong><span>{new Date(event.at).toLocaleString("tr-TR", { dateStyle: "medium", timeStyle: "short" })}</span></small>
+          </div>
+        </article>)}
+      </div> : <div className="order-activity-empty">Bu sipariş için kayıtlı hareket bulunmuyor.</div>}
+    </section>
+  );
+}
+
 function OrderDetail({
   order,
   allOrders,
@@ -15854,6 +16002,10 @@ function OrderDetail({
           })),
         )
         .sort((left, right) => String(left.at).localeCompare(String(right.at))),
+    [relatedBatches, rootOrder],
+  );
+  const activityTimeline = useMemo(
+    () => buildOrderActivityTimeline(rootOrder, relatedBatches),
     [relatedBatches, rootOrder],
   );
 
@@ -16302,10 +16454,6 @@ function OrderDetail({
     }
     if (action === "history" && canViewAudit) {
       setContextOnlyView("history");
-      window.setTimeout(() => {
-        const history = document.querySelector(".order-detail-modal.context-history-only .order-history") as HTMLDetailsElement | null;
-        if (history) history.open = true;
-      }, 60);
       return;
     }
     if (action === "delivery") {
@@ -16512,7 +16660,7 @@ function OrderDetail({
     <>
       <Modal
         className={`order-detail-modal status-${order.status}${contextOnlyView ? ` context-${contextOnlyView}-only` : ` detail-tab-${detailTab}`}${isWarehousePrepMode ? " warehouse-prep-mode" : ""}`}
-        title={contextOnlyView === "delivery" ? "Teslimatı yönet" : contextOnlyView === "history" ? "İşlem geçmişi" : editing ? ui.editOrder : order.customerName}
+        title={contextOnlyView === "delivery" ? "Teslimatı yönet" : contextOnlyView === "history" ? "Hareketler" : editing ? ui.editOrder : order.customerName}
         subtitle={
           contextOnlyView
             ? `${order.number} · ${order.customerName}`
@@ -16903,7 +17051,7 @@ function OrderDetail({
                 className={detailTab === "history" ? "active" : ""}
                 onClick={() => setDetailTab("history")}
               >
-                {ui.changeHistory} <b>{(order.history || []).length}</b>
+                Hareketler <b>{activityTimeline.length}</b>
               </button>
             </div>
             {(order.isTest || order.lockedAt || order.isLoanReturn) && (
@@ -18171,8 +18319,11 @@ function OrderDetail({
             </div>
           </section>
         )}
+        {(detailTab === "history" || contextOnlyView === "history") && (
+          <OrderActivityTimeline events={activityTimeline} />
+        )}
         {canViewAudit && order.status === "delivered" && (
-          <details className="order-history" open>
+          <details className="order-history legacy-order-history" open>
             <summary>
               <span>{ui.fullTrace}</span>
               <small>{ui.traceHint}</small>
@@ -18324,7 +18475,7 @@ function OrderDetail({
         {canViewAudit &&
           order.status !== "delivered" &&
           (order.audit ?? []).length > 0 && (
-            <details className="order-history" open>
+            <details className="order-history legacy-order-history" open>
               <summary>{ui.changeHistory}</summary>
               <div>
                 {[...(order.audit ?? [])].reverse().map((entry) => {
@@ -20945,7 +21096,7 @@ function ApprovalFormEditor({
                   <th>{isProforma ? "Product" : "Ürün"}</th>
                   <th>{isPackingList || hasNestedExportPackages ? "Packages" : isProforma ? "Rolls" : "Rulo"}</th>
                   <th>{isProforma ? (hasNestedExportPackages ? "Contents / Unit" : "Quantity / Unit") : "Miktar"}</th>
-                  <th>{isPackingList ? "Net Weight" : isProforma ? "Unit Price" : "m² Fiyatı"}</th>
+                  <th>{isPackingList ? "Net Weight" : isProforma ? "Unit Price" : "Birim Fiyatı"}</th>
                   <th>{isPackingList ? "Gross Weight" : isProforma ? "Amount" : "Toplam"}</th>
                 </tr>
               </thead>
@@ -20997,14 +21148,14 @@ function ApprovalFormEditor({
                           </small>
                         )}
                       </td>
-                      <td>{isProforma && showExternalUnits && approvalLineHasPackageContent(line) ? <>{line.quantity.toLocaleString(isProforma ? "en-US" : "tr-TR", { maximumFractionDigits: 3 })} {(isProforma ? exportUnitLabels : domesticUnitLabels)[exportUnit]}</> : (Number(line.rollCount) > 0 ? (isProforma ? <>{line.rollCount} rolls</> : line.rollCount) : "")}{isCommercialInvoice && !approvalLineHasPackageContent(line) && (line.manual || Number(line.rollCount) <= 0) && Number(line.packageCount) > 0 && <small>{line.packageCount} packages</small>}</td>
+                      <td>{showExternalUnits && approvalLineHasPackageContent(line) ? <>{line.quantity.toLocaleString(isProforma ? "en-US" : "tr-TR", { maximumFractionDigits: 3 })} {(isProforma ? exportUnitLabels : domesticUnitLabels)[exportUnit]}</> : (Number(line.rollCount) > 0 ? (isProforma ? <>{line.rollCount} rolls</> : line.rollCount) : "")}{isCommercialInvoice && !approvalLineHasPackageContent(line) && (line.manual || Number(line.rollCount) <= 0) && Number(line.packageCount) > 0 && <small>{line.packageCount} packages</small>}</td>
                       <td className="approval-quantity-cell">
-                        {isProforma && showExternalUnits ? (approvalLineHasPackageContent(line) ? <><b>{(line.quantity * approvalLineInnerQuantity(line)).toLocaleString(isProforma ? "en-US" : "tr-TR", { maximumFractionDigits: 3 })} {(isProforma ? exportUnitLabels : domesticUnitLabels)[approvalLineInnerUnit(line) ?? "PCS"]}</b><small>{approvalLineInnerQuantity(line).toLocaleString(isProforma ? "en-US" : "tr-TR", { maximumFractionDigits: 3 })} {(isProforma ? exportUnitLabels : domesticUnitLabels)[approvalLineInnerUnit(line) ?? "PCS"]} / {(isProforma ? exportUnitLabels : domesticUnitLabels)[exportUnit]}</small></> : <b>{line.quantity.toLocaleString(isProforma ? "en-US" : "tr-TR", { maximumFractionDigits: 3 })} {(isProforma ? exportUnitLabels : domesticUnitLabels)[exportUnit]}{line.innerUnit ? ` (${(isProforma ? exportUnitLabels : domesticUnitLabels)[line.innerUnit]})` : ""}</b>) : <><b>{squareMeters.toLocaleString(isProforma ? "en-US" : "tr-TR", { maximumFractionDigits: 2 })} m²</b><small>{line.quantity} {isProforma ? "m" : "mt"}</small></>}
+                        {showExternalUnits ? (approvalLineHasPackageContent(line) ? <><b>{(line.quantity * approvalLineInnerQuantity(line)).toLocaleString(isProforma ? "en-US" : "tr-TR", { maximumFractionDigits: 3 })} {(isProforma ? exportUnitLabels : domesticUnitLabels)[approvalLineInnerUnit(line) ?? "PCS"]}</b><small>{approvalLineInnerQuantity(line).toLocaleString(isProforma ? "en-US" : "tr-TR", { maximumFractionDigits: 3 })} {(isProforma ? exportUnitLabels : domesticUnitLabels)[approvalLineInnerUnit(line) ?? "PCS"]} / {(isProforma ? exportUnitLabels : domesticUnitLabels)[exportUnit]}</small></> : <b>{line.quantity.toLocaleString(isProforma ? "en-US" : "tr-TR", { maximumFractionDigits: 3 })} {(isProforma ? exportUnitLabels : domesticUnitLabels)[exportUnit]}{line.innerUnit ? ` (${(isProforma ? exportUnitLabels : domesticUnitLabels)[line.innerUnit]})` : ""}</b>) : <><b>{squareMeters.toLocaleString(isProforma ? "en-US" : "tr-TR", { maximumFractionDigits: 2 })} m²</b><small>{line.quantity} {isProforma ? "m" : "mt"}</small></>}
                       </td>
                       <td>
                         <>
                         <b>{price.primary}</b>
-                        {isProforma && showExternalUnits && <small>{isProforma ? `per ${approvalLineHasPackageContent(line) && approvalLineUsesContentPrice(line) ? exportUnitLabels[approvalLineInnerUnit(line) ?? "PCS"] : exportUnitLabels[exportUnit]}` : `/ ${approvalLineHasPackageContent(line) && approvalLineUsesContentPrice(line) ? domesticUnitLabels[approvalLineInnerUnit(line) ?? "PCS"] : domesticUnitLabels[exportUnit]}`}</small>}
+                        {showExternalUnits && <small>{isProforma ? `per ${approvalLineHasPackageContent(line) && approvalLineUsesContentPrice(line) ? exportUnitLabels[approvalLineInnerUnit(line) ?? "PCS"] : exportUnitLabels[exportUnit]}` : `/ ${approvalLineHasPackageContent(line) && approvalLineUsesContentPrice(line) ? domesticUnitLabels[approvalLineInnerUnit(line) ?? "PCS"] : domesticUnitLabels[exportUnit]}`}</small>}
                         {!isProforma && price.local && <small>{price.local}</small>}
                         </>
                       </td>
