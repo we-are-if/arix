@@ -1982,6 +1982,24 @@ function approvalTotals(form: ApprovalForm) {
   const vat = lines.reduce((sum, line) => sum + line.vat, 0);
   const freight = form.documentType === "commercial_invoice" ? Number(form.freightAmount) || 0 : 0;
   const insurance = form.documentType === "commercial_invoice" ? Number(form.insuranceAmount) || 0 : 0;
+  const currencyBreakdown = Array.from(lines.reduce((map, line) => {
+    const current = map.get(line.currency) ?? { currency: line.currency, exchangeRate: line.exchangeRate, subtotal: 0, discount: 0, vat: 0, total: 0 };
+    const discount = line.sourceNet * (overallDiscountRate / 100);
+    current.subtotal += line.sourceNet;
+    current.discount += discount;
+    current.vat += line.sourceVat;
+    current.total += line.sourceNet - discount + line.sourceVat;
+    map.set(line.currency, current);
+    return map;
+  }, new Map<ApprovalForm["currency"], { currency: ApprovalForm["currency"]; exchangeRate: number; subtotal: number; discount: number; vat: number; total: number }>()).values());
+  const formCurrencyBreakdown = currencyBreakdown.find((item) => item.currency === form.currency);
+  if (form.extraCharge || freight || insurance) {
+    const target = formCurrencyBreakdown ?? { currency: form.currency, exchangeRate: form.currency === "TRY" ? 1 : Number(form.exchangeRate) || 0, subtotal: 0, discount: 0, vat: 0, total: 0 };
+    target.total += Number(form.extraCharge) || 0;
+    target.total += freight + insurance;
+    if (!formCurrencyBreakdown) currencyBreakdown.push(target);
+  }
+  const totalTry = currencyBreakdown.reduce((sum, item) => sum + item.total * item.exchangeRate, 0);
   return {
     lines,
     subtotal,
@@ -1989,8 +2007,20 @@ function approvalTotals(form: ApprovalForm) {
     vat,
     freight,
     insurance,
+    currencyBreakdown,
+    totalTry,
     total: subtotal - overallDiscount + vat + form.extraCharge + freight + insurance,
   };
+}
+
+function approvalBreakdownMoney(
+  breakdown: ReturnType<typeof approvalTotals>["currencyBreakdown"],
+  field: "subtotal" | "discount" | "vat" | "total",
+  negative = false,
+) {
+  const nonZero = breakdown.filter((item) => Math.abs(item[field]) > 0.000001);
+  const visible = nonZero.length ? nonZero : breakdown;
+  return visible.map((item) => `${negative ? "-" : ""}${formatMoney(item[field], item.currency)}`).join(" + ");
 }
 
 function approvalLineInnerQuantity(line: ApprovalFormLine) {
@@ -19080,6 +19110,7 @@ function ApprovalFormEditor({
   const lineRatesReady = form.lines.every((line) => approvalLineExchangeRate(line, form) > 0);
   const rateReady = primaryRateReady && lineRatesReady;
   const totals = useMemo(() => approvalTotals(form), [form]);
+  const hasMixedCurrencies = totals.currencyBreakdown.length > 1;
   const effectiveLines = useMemo(() => {
     if (form.documentType !== "packing_list") return form.lines;
     return form.lines.map((line, index) => {
@@ -20988,9 +21019,9 @@ function ApprovalFormEditor({
           </div>
           {!isPackingList && (
             <div className="approval-live-totals-bar">
-              <span><small>{isProforma ? "Subtotal" : "Ara toplam"}</small><b>{dualMoney(totals.subtotal, form).primary}</b></span>
-              <span><small>{isProforma ? "Tax" : vatRateLabel}</small><b>{dualMoney(totals.vat, form).primary}</b></span>
-              <span className="is-grand"><small>{isProforma ? "Total" : "Genel toplam"}</small><b>{dualMoney(totals.total, form).primary}</b></span>
+              <span><small>{isProforma ? "Subtotal" : "Ara toplam"}</small><b>{hasMixedCurrencies ? approvalBreakdownMoney(totals.currencyBreakdown, "subtotal") : dualMoney(totals.subtotal, form).primary}</b></span>
+              <span><small>{isProforma ? "Tax" : vatRateLabel}</small><b>{hasMixedCurrencies ? approvalBreakdownMoney(totals.currencyBreakdown, "vat") : dualMoney(totals.vat, form).primary}</b></span>
+              <span className="is-grand"><small>{hasMixedCurrencies ? (isProforma ? "Total (TRY equivalent)" : "Genel toplam (TRY karşılığı)") : (isProforma ? "Total" : "Genel toplam")}</small><b>{hasMixedCurrencies ? formatMoney(totals.totalTry, "TRY") : dualMoney(totals.total, form).primary}</b></span>
             </div>
           )}
           </div>}
@@ -21388,24 +21419,24 @@ function ApprovalFormEditor({
               <span>
                 {isProforma ? "Subtotal" : "Ara toplam"}{" "}
                 <b>
-                  <i>{dualMoney(totals.subtotal, form).primary}</i>
-                  {!isProforma && <small>{dualMoney(totals.subtotal, form).local}</small>}
+                  <i>{hasMixedCurrencies ? approvalBreakdownMoney(totals.currencyBreakdown, "subtotal") : dualMoney(totals.subtotal, form).primary}</i>
+                  {!hasMixedCurrencies && !isProforma && <small>{dualMoney(totals.subtotal, form).local}</small>}
                 </b>
               </span>
               {(form.overallDiscountRate || 0) > 0 && (
                 <span className="approval-discount-total">
                   {isProforma ? "Discount" : "Genel iskonto"} %{form.overallDiscountRate}{" "}
                   <b>
-                    <i>-{dualMoney(totals.overallDiscount, form).primary}</i>
-                    {!isProforma && <small>-{dualMoney(totals.overallDiscount, form).local}</small>}
+                    <i>{hasMixedCurrencies ? approvalBreakdownMoney(totals.currencyBreakdown, "discount", true) : `-${dualMoney(totals.overallDiscount, form).primary}`}</i>
+                    {!hasMixedCurrencies && !isProforma && <small>-{dualMoney(totals.overallDiscount, form).local}</small>}
                   </b>
                 </span>
               )}
               <span>
                 {isProforma ? "Tax" : vatRateLabel}{" "}
                 <b>
-                  <i>{dualMoney(totals.vat, form).primary}</i>
-                  {!isProforma && <small>{dualMoney(totals.vat, form).local}</small>}
+                  <i>{hasMixedCurrencies ? approvalBreakdownMoney(totals.currencyBreakdown, "vat") : dualMoney(totals.vat, form).primary}</i>
+                  {!hasMixedCurrencies && !isProforma && <small>{dualMoney(totals.vat, form).local}</small>}
                 </b>
               </span>
               <span>
@@ -21418,10 +21449,10 @@ function ApprovalFormEditor({
               {isCommercialInvoice && totals.freight > 0 && <span>Freight <b><i>{dualMoney(totals.freight, form).primary}</i></b></span>}
               {isCommercialInvoice && totals.insurance > 0 && <span>Insurance <b><i>{dualMoney(totals.insurance, form).primary}</i></b></span>}
               <strong>
-                {isProforma ? "Total" : "Genel toplam"}{" "}
+                {hasMixedCurrencies ? (isProforma ? "Total (TRY equivalent)" : "Genel toplam (TRY karşılığı)") : (isProforma ? "Total" : "Genel toplam")}{" "}
                 <b>
-                  <i>{dualMoney(totals.total, form).primary}</i>
-                  {!isProforma && <small>{dualMoney(totals.total, form).local}</small>}
+                  <i>{hasMixedCurrencies ? formatMoney(totals.totalTry, "TRY") : dualMoney(totals.total, form).primary}</i>
+                  {!hasMixedCurrencies && !isProforma && <small>{dualMoney(totals.total, form).local}</small>}
                 </b>
               </strong>
               </div>}

@@ -48163,6 +48163,24 @@ function approvalTotals(form) {
   const vat = lines.reduce((sum, line) => sum + line.vat, 0);
   const freight = form.documentType === "commercial_invoice" ? Number(form.freightAmount) || 0 : 0;
   const insurance = form.documentType === "commercial_invoice" ? Number(form.insuranceAmount) || 0 : 0;
+  const currencyBreakdown = Array.from(lines.reduce((map, line) => {
+    const current = map.get(line.currency) ?? { currency: line.currency, exchangeRate: line.exchangeRate, subtotal: 0, discount: 0, vat: 0, total: 0 };
+    const discount = line.sourceNet * (overallDiscountRate / 100);
+    current.subtotal += line.sourceNet;
+    current.discount += discount;
+    current.vat += line.sourceVat;
+    current.total += line.sourceNet - discount + line.sourceVat;
+    map.set(line.currency, current);
+    return map;
+  }, /* @__PURE__ */ new Map()).values());
+  const formCurrencyBreakdown = currencyBreakdown.find((item) => item.currency === form.currency);
+  if (form.extraCharge || freight || insurance) {
+    const target = formCurrencyBreakdown ?? { currency: form.currency, exchangeRate: form.currency === "TRY" ? 1 : Number(form.exchangeRate) || 0, subtotal: 0, discount: 0, vat: 0, total: 0 };
+    target.total += Number(form.extraCharge) || 0;
+    target.total += freight + insurance;
+    if (!formCurrencyBreakdown) currencyBreakdown.push(target);
+  }
+  const totalTry = currencyBreakdown.reduce((sum, item) => sum + item.total * item.exchangeRate, 0);
   return {
     lines,
     subtotal,
@@ -48170,8 +48188,15 @@ function approvalTotals(form) {
     vat,
     freight,
     insurance,
+    currencyBreakdown,
+    totalTry,
     total: subtotal - overallDiscount + vat + form.extraCharge + freight + insurance
   };
+}
+function approvalBreakdownMoney(breakdown, field, negative = false) {
+  const nonZero = breakdown.filter((item) => Math.abs(item[field]) > 1e-6);
+  const visible = nonZero.length ? nonZero : breakdown;
+  return visible.map((item) => `${negative ? "-" : ""}${formatMoney(item[field], item.currency)}`).join(" + ");
 }
 function approvalLineInnerQuantity(line) {
   return Math.max(0, Number(line.innerQuantity ?? line.unitsPerBox) || 0);
@@ -48274,6 +48299,7 @@ function exportHtml(order, saved, printSettings, products = []) {
   const labels = {}, domesticUnitLabels = {}, DOMESTIC_GENERAL_TERMS = [], ratePublicationDate = "", vatRateLabel = "";
   const exportUnitLabels = { M2: "m\xB2", M: "m", ROLL: "roll", BOX: "box", BUCKET: "bucket", PCS: "pcs", KG: "kg", LT: "lt", ML: "ml", GR: "g", SET: "set", PALLET: "pallet", BAG: "bag", CRATE: "crate", BUNDLE: "bundle" };
   const totals = approvalTotals(form);
+  const hasMixedCurrencies = totals.currencyBreakdown.length > 1;
   const hasNestedExportPackages = form.lines.some(approvalLineHasPackageContent);
   const packingDistribution = form.palletDistribution || [];
   const packingPalletDetails = form.palletDetails || [];
@@ -48768,8 +48794,8 @@ function exportHtml(order, saved, printSettings, products = []) {
             isProforma ? "Subtotal" : "Ara toplam",
             " ",
             /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("b", { children: [
-              /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("i", { children: dualMoney(totals.subtotal, form).primary }),
-              !isProforma && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("small", { children: dualMoney(totals.subtotal, form).local })
+              /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("i", { children: hasMixedCurrencies ? approvalBreakdownMoney(totals.currencyBreakdown, "subtotal") : dualMoney(totals.subtotal, form).primary }),
+              !hasMixedCurrencies && !isProforma && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("small", { children: dualMoney(totals.subtotal, form).local })
             ] })
           ] }),
           (form.overallDiscountRate || 0) > 0 && /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { className: "approval-discount-total", children: [
@@ -48778,11 +48804,8 @@ function exportHtml(order, saved, printSettings, products = []) {
             form.overallDiscountRate,
             " ",
             /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("b", { children: [
-              /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("i", { children: [
-                "-",
-                dualMoney(totals.overallDiscount, form).primary
-              ] }),
-              !isProforma && /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("small", { children: [
+              /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("i", { children: hasMixedCurrencies ? approvalBreakdownMoney(totals.currencyBreakdown, "discount", true) : `-${dualMoney(totals.overallDiscount, form).primary}` }),
+              !hasMixedCurrencies && !isProforma && /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("small", { children: [
                 "-",
                 dualMoney(totals.overallDiscount, form).local
               ] })
@@ -48792,8 +48815,8 @@ function exportHtml(order, saved, printSettings, products = []) {
             isProforma ? "Tax" : vatRateLabel,
             " ",
             /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("b", { children: [
-              /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("i", { children: dualMoney(totals.vat, form).primary }),
-              !isProforma && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("small", { children: dualMoney(totals.vat, form).local })
+              /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("i", { children: hasMixedCurrencies ? approvalBreakdownMoney(totals.currencyBreakdown, "vat") : dualMoney(totals.vat, form).primary }),
+              !hasMixedCurrencies && !isProforma && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("small", { children: dualMoney(totals.vat, form).local })
             ] })
           ] }),
           /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { children: [
@@ -48813,11 +48836,11 @@ function exportHtml(order, saved, printSettings, products = []) {
             /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("b", { children: /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("i", { children: dualMoney(totals.insurance, form).primary }) })
           ] }),
           /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("strong", { children: [
-            isProforma ? "Total" : "Genel toplam",
+            hasMixedCurrencies ? isProforma ? "Total (TRY equivalent)" : "Genel toplam (TRY kar\u015F\u0131l\u0131\u011F\u0131)" : isProforma ? "Total" : "Genel toplam",
             " ",
             /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("b", { children: [
-              /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("i", { children: dualMoney(totals.total, form).primary }),
-              !isProforma && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("small", { children: dualMoney(totals.total, form).local })
+              /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("i", { children: hasMixedCurrencies ? formatMoney(totals.totalTry, "TRY") : dualMoney(totals.total, form).primary }),
+              !hasMixedCurrencies && !isProforma && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("small", { children: dualMoney(totals.total, form).local })
             ] })
           ] })
         ] }),
