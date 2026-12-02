@@ -9370,7 +9370,19 @@ function ApprovalPdfViewer({ order, session, allowApproval, historical = false, 
     if (waitingForPreviewBlob) {
       return undefined;
     }
-    fetch(`/api/orders/${order.id}/approval-form/pdf${order.approvalForm?.documentType !== "domestic" ? `?documentType=${encodeURIComponent(order.approvalForm?.documentType || "")}&expectedUpdatedAt=${encodeURIComponent(order.approvalForm?.updatedAt || "")}` : ""}`, { credentials: "include" })
+    const isHistoricalExport = historical && order.approvalForm?.documentType !== "domestic";
+    const pdfRequest = isHistoricalExport
+      ? fetch(`/api/orders/${order.id}/approval-form/preview-pdf`, {
+          method: "POST",
+          credentials: "include",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            documentType: order.approvalForm?.documentType,
+            expectedUpdatedAt: order.approvalForm?.updatedAt,
+          }),
+        })
+      : fetch(`/api/orders/${order.id}/approval-form/pdf${order.approvalForm?.documentType !== "domestic" ? `?documentType=${encodeURIComponent(order.approvalForm?.documentType || "")}&expectedUpdatedAt=${encodeURIComponent(order.approvalForm?.updatedAt || "")}` : ""}`, { credentials: "include" });
+    pdfRequest
       .then(async (response) => {
         if (!response.ok) {
           if (response.status === 404 && onFallbackPreviewNeeded && !fallbackTriggeredRef.current) {
@@ -9392,7 +9404,7 @@ function ApprovalPdfViewer({ order, session, allowApproval, historical = false, 
     return () => {
       cancelled = true;
     };
-  }, [order, order.id, previewPdfBlob, waitingForPreviewBlob, onFallbackPreviewNeeded]);
+  }, [order, order.id, historical, previewPdfBlob, waitingForPreviewBlob, onFallbackPreviewNeeded]);
 
   useEffect(() => {
     if (!pdfBlob || !pagesRef.current) return;
