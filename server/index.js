@@ -9668,9 +9668,15 @@ async function handleOrderBoard(req, res, url, parts) {
     let pdf;
     try {
       if (isExportApprovalDocument(order.approvalForm)) {
-        const revisionMatch = body.expectedUpdatedAt
-          ? (order.approvalForm.revisions || []).find((rev) => rev.form?.documentType === (body.documentType || "proforma") && rev.form?.updatedAt === body.expectedUpdatedAt)
-          : null;
+        const revisionMatch = body.revisionId
+          ? (order.approvalForm.revisions || []).find((rev) => String(rev.id) === String(body.revisionId)
+              && rev.form?.documentType === (body.documentType || "proforma"))
+          : body.expectedUpdatedAt
+            ? (order.approvalForm.revisions || []).find((rev) => rev.form?.documentType === (body.documentType || "proforma") && rev.form?.updatedAt === body.expectedUpdatedAt)
+            : null;
+        if (body.revisionId && !revisionMatch) {
+          return send(res, 409, { error: "İstenen belge sürümü bulunamadı. Sürümler penceresini yenileyip tekrar açın." });
+        }
         const selectedDoc = revisionMatch?.form || selectExportDocument(order, body);
         let targetDoc = selectedDoc;
         if (Array.isArray(body.backupLines) && selectedDoc?.documentType === "proforma") {

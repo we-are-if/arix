@@ -2362,6 +2362,7 @@ export default function App() {
   const [activeOrder, setActiveOrder] = useState<Order | null>(null);
   const [activeApprovalOrder, setActiveApprovalOrder] = useState<Order | null>(null);
   const [approvalHistoricalPreview, setApprovalHistoricalPreview] = useState(false);
+  const [approvalHistoricalRevisionId, setApprovalHistoricalRevisionId] = useState("");
   const [approvalPreviewOnly, setApprovalPreviewOnly] = useState(false);
   const [approvalSingleDocument, setApprovalSingleDocument] = useState(false);
   const [approvalEditorIntent, setApprovalEditorIntent] = useState<"view" | "edit" | "approve" | "reject">("view");
@@ -4153,6 +4154,7 @@ export default function App() {
             const needsHistoricalRender = revision.documentType === "domestic" && !revision.isCurrent && !cachedBlob;
             setApprovalEntrySource(revision.isCurrent ? "forms" : "order");
             setApprovalHistoricalPreview(!revision.isCurrent);
+            setApprovalHistoricalRevisionId(revision.isCurrent ? "" : revision.id);
             setPdfPreviewBlob(cachedBlob ?? null);
             setPdfPreviewFilename("");
             setPdfOrder(selectedOrder);
@@ -4749,6 +4751,7 @@ export default function App() {
           session={session}
           allowApproval={approvalEntrySource === "forms"}
           historical={approvalHistoricalPreview}
+          historicalRevisionId={approvalHistoricalRevisionId}
           previewPdfBlob={pdfPreviewBlob ?? undefined}
           previewFilename={pdfPreviewFilename || undefined}
           waitingForPreviewBlob={Boolean(activeApprovalOrder && approvalPreviewOnly)}
@@ -4758,7 +4761,7 @@ export default function App() {
             setApprovalEditorIntent("view");
             setActiveApprovalOrder(pdfOrder);
           }}
-          onClose={() => { setPdfOrder(null); setPdfPreviewBlob(null); setPdfPreviewFilename(""); setApprovalHistoricalPreview(false); setActiveApprovalOrder(null); setApprovalPreviewOnly(false); }}
+          onClose={() => { setPdfOrder(null); setPdfPreviewBlob(null); setPdfPreviewFilename(""); setApprovalHistoricalPreview(false); setApprovalHistoricalRevisionId(""); setActiveApprovalOrder(null); setApprovalPreviewOnly(false); }}
           onEdit={() => {
             setPdfPreviewBlob(null);
             setPdfPreviewFilename("");
@@ -9307,11 +9310,12 @@ function prefetchOrderPdf(order: Order): void {
     .finally(() => { clientPdfPrefetchInFlight.delete(cacheKey); });
 }
 
-function ApprovalPdfViewer({ order, session, allowApproval, historical = false, previewPdfBlob, previewFilename, waitingForPreviewBlob = false, onFallbackPreviewNeeded, allowShare = true, onCustomerSend, extraActions, onClose, onEdit, onApprove, onReject, onWithdraw, onPrinted }: {
+function ApprovalPdfViewer({ order, session, allowApproval, historical = false, historicalRevisionId = "", previewPdfBlob, previewFilename, waitingForPreviewBlob = false, onFallbackPreviewNeeded, allowShare = true, onCustomerSend, extraActions, onClose, onEdit, onApprove, onReject, onWithdraw, onPrinted }: {
   order: Order;
   session: Session;
   allowApproval: boolean;
   historical?: boolean;
+  historicalRevisionId?: string;
   previewPdfBlob?: Blob;
   previewFilename?: string;
   waitingForPreviewBlob?: boolean;
@@ -9379,6 +9383,7 @@ function ApprovalPdfViewer({ order, session, allowApproval, historical = false, 
           body: JSON.stringify({
             documentType: order.approvalForm?.documentType,
             expectedUpdatedAt: order.approvalForm?.updatedAt,
+            revisionId: historicalRevisionId || undefined,
           }),
         })
       : fetch(`/api/orders/${order.id}/approval-form/pdf${order.approvalForm?.documentType !== "domestic" ? `?documentType=${encodeURIComponent(order.approvalForm?.documentType || "")}&expectedUpdatedAt=${encodeURIComponent(order.approvalForm?.updatedAt || "")}` : ""}`, { credentials: "include" });
@@ -9404,7 +9409,7 @@ function ApprovalPdfViewer({ order, session, allowApproval, historical = false, 
     return () => {
       cancelled = true;
     };
-  }, [order, order.id, historical, previewPdfBlob, waitingForPreviewBlob, onFallbackPreviewNeeded]);
+  }, [order, order.id, historical, historicalRevisionId, previewPdfBlob, waitingForPreviewBlob, onFallbackPreviewNeeded]);
 
   useEffect(() => {
     if (!pdfBlob || !pagesRef.current) return;
@@ -20414,6 +20419,7 @@ function ApprovalFormEditor({
         body: JSON.stringify({
           documentType: "proforma",
           expectedUpdatedAt: saved.updatedAt,
+          revisionId: saved.revisionId,
         }),
       });
       if (!response.ok) {
