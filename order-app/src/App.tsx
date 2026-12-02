@@ -6558,12 +6558,13 @@ function ReportsWorkspace({ groups, currentDay, isOwner, onToggleDay, onOpen, fo
   canViewSales: boolean; onOpenForm: (order: Order) => void; language: Language;
 }) {
   const [view, setView] = useState<"daily" | "sales">("daily");
-  return <section className="reports-workspace">
+  const showSales = view === "sales" && canViewSales;
+  return <section className={showSales ? "reports-workspace" : "reports-workspace reports-workspace--daily"}>
     <div className="reports-view-switch" role="tablist" aria-label="Rapor görünümü">
       <button type="button" role="tab" aria-selected={view === "daily"} className={view === "daily" ? "active" : ""} onClick={() => setView("daily")}><CalendarDays /><span>Günlük operasyon</span></button>
       {canViewSales && <button type="button" role="tab" aria-selected={view === "sales"} className={view === "sales" ? "active" : ""} onClick={() => setView("sales")}><BarChart3 /><span>Satış temsilcileri</span></button>}
     </div>
-    {view === "sales" && canViewSales
+    {showSales
       ? <SalesRepresentativeReport orders={forms} operationalOrders={operationalOrders} deliveryWaiting={deliveryWaiting} onOpenForm={onOpenForm} />
       : <DailyArchive groups={groups} currentDay={currentDay} isOwner={isOwner} onToggleDay={onToggleDay} onOpen={onOpen} language={language} />}
   </section>;
