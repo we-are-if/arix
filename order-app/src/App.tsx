@@ -4150,7 +4150,8 @@ export default function App() {
             setActiveApprovalOrder(order);
           }} onShowPdf={(order, revision) => {
             const selectedOrder = { ...order, id: revision.sourceOrderId || order.id, ...(revision.sourceOrderId ? { mergedIntoOrderId: order.id, mergedIntoOrderNumber: order.number } : {}), approvalForm: revision.form };
-            const cachedBlob = clientPdfPreviewCache.get(getOrderPdfCacheKey(selectedOrder));
+            const revisionCacheKey = getOrderPdfCacheKey(selectedOrder, revision.isCurrent ? "" : revision.id);
+            const cachedBlob = clientPdfPreviewCache.get(revisionCacheKey);
             const needsHistoricalRender = revision.documentType === "domestic" && !revision.isCurrent && !cachedBlob;
             setApprovalEntrySource(revision.isCurrent ? "forms" : "order");
             setApprovalHistoricalPreview(!revision.isCurrent);
@@ -9292,10 +9293,10 @@ function rememberClientPdfPreview(key: string, blob: Blob) {
     clientPdfPreviewCache.delete(oldest);
   }
 }
-function getOrderPdfCacheKey(order: Order): string {
+function getOrderPdfCacheKey(order: Order, revisionId = ""): string {
   const form = order.approvalForm;
   if (!form) return "";
-  return `order-pdf:${order.id}:${form.documentType || "domestic"}:${form.number || ""}:${form.updatedAt || ""}:${form.status || ""}:${form.archive?.path || ""}`;
+  return `order-pdf:${order.id}:${form.documentType || "domestic"}:${form.number || ""}:${form.updatedAt || ""}:${form.status || ""}:${form.archive?.path || ""}:${revisionId}`;
 }
 function prefetchOrderPdf(order: Order): void {
   const form = order.approvalForm;
@@ -9363,7 +9364,7 @@ function ApprovalPdfViewer({ order, session, allowApproval, historical = false, 
 
   useEffect(() => {
     let cancelled = false;
-    const cacheKey = getOrderPdfCacheKey(order);
+    const cacheKey = getOrderPdfCacheKey(order, historicalRevisionId);
     const immediateBlob = previewPdfBlob ?? (cacheKey ? clientPdfPreviewCache.get(cacheKey) : undefined);
     if (immediateBlob) {
       if (cacheKey) rememberClientPdfPreview(cacheKey, immediateBlob);
