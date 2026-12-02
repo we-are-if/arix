@@ -6984,12 +6984,23 @@ async function handleOrderBoard(req, res, url, parts) {
     const packageQuantity = body.packageQuantity === undefined
       ? Number(existingProduct?.packageQuantity ?? 0) || 0
       : Math.max(0, Number(body.packageQuantity) || 0);
+    const allowedPriceCategories = new Set([
+      "FOLYOLU SATİN RENKLER (0,35mm)", "MAT RENKLER (0,35mm)", "DESENLİ RENKLER (0,35mm)",
+      "3D DÜZ RENKLER (0,35mm)", "AHŞAP RENKLER (0,35mm)", "0,20mm RENKLER", "0,25mm RENKLER",
+      "METALİK RENKLER (0,35mm)", "STARLIGHT RENKLER (0,35mm)", "SOFT TOUCH RENKLER (0,35mm)",
+      "PARLAK RENKLER (0,37mm)", "DİĞER ÜRÜNLER",
+    ]);
+    const requestedPriceCategory = String(body.priceCategory ?? existingProduct?.priceCategory ?? "").trim();
+    if (requestedPriceCategory && !allowedPriceCategories.has(requestedPriceCategory)) {
+      return send(res, 400, { error: "Fiyat teklifi kategorisi geçersiz." });
+    }
     const product = {
       ...(existingProduct ?? {}),
       id: requestedId || (db.orderCatalog.length ? Math.max(...db.orderCatalog.map((p) => Number(p.id) || 0)) + 1 : 1),
       name,
       code: code || existingProduct?.code || `ERSA-${String(Date.now()).slice(-4)}`,
       sku: code || existingProduct?.sku || `ERSA-${String(Date.now()).slice(-4)}`,
+      priceCategory: requestedPriceCategory,
       unit,
       packageUnit,
       packageQuantity,

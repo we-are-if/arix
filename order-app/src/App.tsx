@@ -34,6 +34,7 @@ type Product = {
   name: string;
   code?: string;
   sku?: string;
+  priceCategory?: string;
   unit?: string;
   packageUnit?: string;
   packageQuantity?: number;
@@ -7635,6 +7636,7 @@ function ProductCreateModal({
 }) {
   const [name, setName] = useState(product?.name ?? initialName);
   const [code, setCode] = useState(product?.code ?? product?.sku ?? initialCode);
+  const [priceCategory, setPriceCategory] = useState(product?.priceCategory ?? "");
   const [unit, setUnit] = useState<OrderCustomUnit>(catalogProductUnit(product));
   const [packageUnit, setPackageUnit] = useState(product?.packageUnit ?? "");
   const [packageQuantity, setPackageQuantity] = useState(product?.packageQuantity ? String(product.packageQuantity) : "");
@@ -7653,6 +7655,7 @@ function ProductCreateModal({
           id: product?.id,
           name: name.trim(),
           code: code.trim(),
+          priceCategory,
           unit,
           packageUnit: packageUnit || undefined,
           packageQuantity: packageQuantity ? Number(packageQuantity) : undefined,
@@ -7680,6 +7683,7 @@ function ProductCreateModal({
         <div className="form-grid">
           <label><span>Ürün adı</span><input autoFocus required value={name} onChange={(event) => setName(event.target.value)} placeholder="Örn. Kontak tutkalı" /></label>
           <label><span>Ürün kodu</span><input value={code} onChange={(event) => setCode(event.target.value)} placeholder="Örn. ALT-001" /></label>
+          <label><span>Fiyat teklifi kategorisi</span><select value={priceCategory} onChange={(event) => setPriceCategory(event.target.value)}><option value="">Otomatik belirle ({categorizeCustomerProduct(code, name).title})</option>{PRICE_QUOTE_PRODUCT_CATEGORIES.map((entry) => <option key={entry.title} value={entry.title}>{entry.title}</option>)}</select></label>
           <label><span>Ana birim</span><select value={unit} onChange={(event) => setUnit(event.target.value as OrderCustomUnit)}>{CATALOG_PRODUCT_UNITS.map((entry) => <option key={entry.value} value={entry.value}>{entry.label}</option>)}</select></label>
           <label><span>Paket içi birim <small>(opsiyonel)</small></span><select value={packageUnit} onChange={(event) => setPackageUnit(event.target.value)}><option value="">Yok</option>{CATALOG_PRODUCT_UNITS.filter((entry) => entry.value !== unit).map((entry) => <option key={entry.value} value={entry.value}>{entry.label}</option>)}</select></label>
           <label><span>1 paketteki miktar <small>(opsiyonel)</small></span><input type="number" min="0" step="0.001" value={packageQuantity} onChange={(event) => setPackageQuantity(event.target.value)} placeholder="Örn. 15" disabled={!packageUnit} /></label>
@@ -10275,9 +10279,33 @@ function StockDocumentModal({ products, session, onClose, onCreated }: { product
   </Modal>;
 }
 
-function categorizeCustomerProduct(rawCode: string, rawName: string): { col: 0 | 1 | 2; title: string; order: number } {
+type PriceQuoteProductCategory = { col: 0 | 1 | 2; title: string; order: number };
+
+const PRICE_QUOTE_PRODUCT_CATEGORIES: PriceQuoteProductCategory[] = [
+  { col: 0, title: "FOLYOLU SATİN RENKLER (0,35mm)", order: 1 },
+  { col: 0, title: "MAT RENKLER (0,35mm)", order: 2 },
+  { col: 0, title: "DESENLİ RENKLER (0,35mm)", order: 3 },
+  { col: 1, title: "3D DÜZ RENKLER (0,35mm)", order: 4 },
+  { col: 1, title: "AHŞAP RENKLER (0,35mm)", order: 5 },
+  { col: 1, title: "0,20mm RENKLER", order: 6 },
+  { col: 1, title: "0,25mm RENKLER", order: 7 },
+  { col: 1, title: "METALİK RENKLER (0,35mm)", order: 8 },
+  { col: 1, title: "STARLIGHT RENKLER (0,35mm)", order: 9 },
+  { col: 2, title: "SOFT TOUCH RENKLER (0,35mm)", order: 10 },
+  { col: 2, title: "PARLAK RENKLER (0,37mm)", order: 11 },
+  { col: 2, title: "DİĞER ÜRÜNLER", order: 12 },
+];
+
+function priceQuoteProductCategory(title: string): PriceQuoteProductCategory | undefined {
+  return PRICE_QUOTE_PRODUCT_CATEGORIES.find((entry) => entry.title === title);
+}
+
+function categorizeCustomerProduct(rawCode: string, rawName: string, explicitCategory = ""): PriceQuoteProductCategory {
+  const selectedCategory = priceQuoteProductCategory(explicitCategory);
+  if (selectedCategory) return selectedCategory;
   const code = rawCode.toUpperCase();
   const name = rawName.toUpperCase();
+  const normalizedName = name.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
   const is20Thickness =
     /[-/\s]20\b/.test(code) ||
     /0[.,]20/.test(code) ||
@@ -10303,7 +10331,7 @@ function categorizeCustomerProduct(rawCode: string, rawName: string): { col: 0 |
   if ((num >= 1 && num <= 9) || code.includes("BUTE")) return { col: 0, title: "MAT RENKLER (0,35mm)", order: 2 };
   if (num >= 300 && num <= 399) return { col: 0, title: "DESENLİ RENKLER (0,35mm)", order: 3 };
   if (num >= 100 && num <= 199) return { col: 1, title: "3D DÜZ RENKLER (0,35mm)", order: 4 };
-  if (num >= 800 && num <= 899) return { col: 1, title: "AHŞAP RENKLER (0,35mm)", order: 5 };
+  if (num >= 800 && num <= 899 || /\b(TRAVERTEN|MASIF|MASSIF|CEVIZ)\b/.test(normalizedName)) return { col: 1, title: "AHŞAP RENKLER (0,35mm)", order: 5 };
   if (num >= 600 && num <= 699) return { col: 1, title: "METALİK RENKLER (0,35mm)", order: 8 };
   if (num >= 700 && num <= 799) return { col: 1, title: "STARLIGHT RENKLER (0,35mm)", order: 9 };
   if (num >= 500 && num <= 599) return { col: 2, title: "SOFT TOUCH RENKLER (0,35mm)", order: 10 };
@@ -10504,7 +10532,7 @@ function buildPriceListColumnsFromPrices(
       const code = (product.code || product.sku || String(product.id)).toLocaleUpperCase("tr");
       const price = Number(String(pdfDraft[code] ?? "").replace(",", "."));
       if (!Number.isFinite(price) || price <= 0) return null;
-      return { code, name: product.name, price, cat: categorizeCustomerProduct(code, product.name) };
+      return { code, name: product.name, price, cat: categorizeCustomerProduct(code, product.name, product.priceCategory) };
     })
     .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
   let seq = 1;
@@ -11486,7 +11514,7 @@ function CustomersManagementPage({
     if (!selectedCustomer) return;
     const categoryTitles = new Set(products.map((product) => {
       const code = (product.code || product.sku || String(product.id)).toLocaleUpperCase("tr");
-      return categorizeCustomerProduct(code, product.name).title;
+      return categorizeCustomerProduct(code, product.name, product.priceCategory).title;
     }));
     setCollapsedCategories(Object.fromEntries([...categoryTitles].map((title) => [title, true])));
   }, [selectedCustomer?.id, products]);
@@ -11504,7 +11532,7 @@ function CustomersManagementPage({
     for (const product of products) {
       const code = (product.code || product.sku || String(product.id)).toLocaleUpperCase("tr");
       if (q && !code.toLocaleLowerCase("tr").includes(q) && !product.name.toLocaleLowerCase("tr").includes(q)) continue;
-      const cat = categorizeCustomerProduct(code, product.name);
+      const cat = categorizeCustomerProduct(code, product.name, product.priceCategory);
       if (!groups.has(cat.title)) {
         groups.set(cat.title, { title: cat.title, order: cat.order, items: [] });
       }
@@ -14397,7 +14425,7 @@ function SettingsModal({
         const code = (product.code || product.sku || String(product.id)).toLocaleUpperCase("tr");
         const price = Number(String(activeDraft[code] ?? "").replace(",", "."));
         if (!Number.isFinite(price) || price <= 0) return null;
-        return { code, name: product.name, price, cat: categorizeCustomerProduct(code, product.name) };
+        return { code, name: product.name, price, cat: categorizeCustomerProduct(code, product.name, product.priceCategory) };
       })
       .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
     let seq = 1;
