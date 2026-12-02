@@ -137,7 +137,7 @@ type StockImportHistory = {
 type OrderStockMovement = {
   id: string; orderNumber: string; customerName: string; productCode?: string; productName: string;
   customerQuantity: number; cutAllowanceQuantity: number; stockQuantity: number; cutPieceCount: number;
-  createdAt: string; createdBy: string;
+  createdAt: string; createdBy: string; movementType?: "sale" | "loan_return" | "customer_return";
 };
 type StockTransaction = {
   id: string; documentNumber: string; productId: number; productCode: string; productName: string;
@@ -896,6 +896,39 @@ type DeliveryWaitingRelease = {
   despatchNumber?: string;
   withoutDespatch?: boolean;
   cancelledAt?: string;
+  cancelledBy?: string;
+  cancellationReason?: string;
+  returns?: DeliveryCustomerReturn[];
+};
+
+type DeliveryCustomerReturn = {
+  id: string;
+  reason: string;
+  note?: string;
+  createdAt: string;
+  createdBy: string;
+  financialStatus?: "pending" | "settled";
+  items: Array<{
+    waitingItemId?: string;
+    productId?: number | null;
+    productCode?: string;
+    productName: string;
+    quantity: number;
+    rollCount: number;
+    disposition: "restock" | "damaged" | "discard";
+  }>;
+};
+
+type DeliveryReturnDraft = {
+  waitingItemId: string;
+  productName: string;
+  productCode: string;
+  availableQuantity: number;
+  availableRolls: number;
+  selected: boolean;
+  quantity: number;
+  rollCount: number;
+  disposition: "restock" | "damaged" | "discard";
 };
 
 type DeliveryWaitingGroupFormInfo = {
@@ -5522,7 +5555,7 @@ function buildDeliveryWaitingPrintHtml({
 function DeliveryWaitingDetail({ record, groupId, language, printSettings, onClose, onReleased, onUpdated, onCreateTotalForm, onDeleted }: { record: DeliveryWaiting; groupId: string; language: Language; printSettings?: CompanyPrintSettings; onClose: () => void; onReleased: (waiting: DeliveryWaiting, order: Order) => void; onUpdated: (waiting: DeliveryWaiting) => void; onCreateTotalForm: (waiting: DeliveryWaiting, order: Order) => void; onDeleted: (id: string) => void }) {
   const group = deliveryWaitingGroups(record.items).find((entry) => entry.id === groupId) || deliveryWaitingGroups(record.items)[0];
   const visibleItems = group?.items || record.items;
-  const relatedReleases = record.releases.filter((release) => !release.cancelledAt && release.items.some((item) => deliveryReleaseMatchesItems(item, visibleItems)));
+  const relatedReleases = record.releases.filter((release) => release.items.some((item) => deliveryReleaseMatchesItems(item, visibleItems)));
   const [detailView, setDetailView] = useState<"products" | "deliveries" | "documents">("products");
   const [preparing, setPreparing] = useState(false);
   const [selection, setSelection] = useState(() => visibleItems.map((item) => ({ waitingItemId: item.id, selected: false, quantity: 0, orderedRollCount: 0 })));
@@ -5539,6 +5572,12 @@ function DeliveryWaitingDetail({ record, groupId, language, printSettings, onClo
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [editQtyDraft, setEditQtyDraft] = useState("");
   const [editRollDraft, setEditRollDraft] = useState("");
+  const [cancellingRelease, setCancellingRelease] = useState<DeliveryWaitingRelease | null>(null);
+  const [cancelReason, setCancelReason] = useState("");
+  const [returningRelease, setReturningRelease] = useState<DeliveryWaitingRelease | null>(null);
+  const [returnReason, setReturnReason] = useState("");
+  const [returnNote, setReturnNote] = useState("");
+  const [returnDrafts, setReturnDrafts] = useState<DeliveryReturnDraft[]>([]);
 
   const activeGroupId = group?.id || groupId || "invoice";
   const groupFormInfo = record.groupForms?.[activeGroupId];
@@ -5678,6 +5717,56 @@ function DeliveryWaitingDetail({ record, groupId, language, printSettings, onClo
     } finally {
       setBusy(false);
     }
+  };
+
+  const openReturn = (delivery: DeliveryWaitingRelease) => {
+    const returnedByItem = new Map<string, { quantity: number; rolls: number }>();
+    for (const customerReturn of delivery.returns || []) for (const item of customerReturn.items || []) {
+      const key = String(item.waitingItemId || item.productId || item.productCode || "");
+      const current = returnedByItem.get(key) || { quantity: 0, rolls: 0 };
+      current.quantity += Math.max(0, Number(item.quantity) || 0);
+      current.rolls += Math.max(0, Number(item.rollCount) || 0);
+      returnedByItem.set(key, current);
+    }
+    setReturnDrafts(delivery.items.map((item) => {
+      const key = String(item.waitingItemId || item.productId || item.productCode || "");
+      const returned = returnedByItem.get(key) || { quantity: 0, rolls: 0 };
+      const deliveredQuantity = Math.max(0, Number(item.deliveredQuantity ?? item.preparedQuantity ?? item.quantity) || 0);
+      const deliveredRolls = Math.max(0, Number(item.deliveredRollCount ?? item.preparedRollCount ?? item.orderedRollCount) || 0);
+      return {
+        waitingItemId: String(item.waitingItemId || ""), productName: item.productName, productCode: item.productCode,
+        availableQuantity: Math.max(0, Number((deliveredQuantity - returned.quantity).toFixed(3))),
+        availableRolls: Math.max(0, deliveredRolls - returned.rolls), selected: false, quantity: 0, rollCount: 0, disposition: "restock" as const,
+      };
+    }).filter((item) => item.availableQuantity > 0.000001 || item.availableRolls > 0));
+    setReturnReason("");
+    setReturnNote("");
+    setReturningRelease(delivery);
+  };
+
+  const cancelDeliveryRelease = async () => {
+    if (!cancellingRelease || !cancelReason.trim() || busy) return;
+    setBusy(true); setError("");
+    try {
+      const updated = await api<DeliveryWaiting>(`/api/orders/delivery-waiting/${record.id}/releases/${cancellingRelease.id}/cancel`, { method: "POST", body: JSON.stringify({ reason: cancelReason.trim() }) });
+      setCancellingRelease(null); setCancelReason(""); onUpdated(updated);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Teslimat partisi iptal edilemedi."); }
+    finally { setBusy(false); }
+  };
+
+  const submitCustomerReturn = async () => {
+    if (!returningRelease || !returnReason.trim() || busy) return;
+    const items = returnDrafts.filter((item) => item.selected && (item.quantity > 0 || item.rollCount > 0));
+    if (!items.length) { setError("İade alınacak en az bir ürün ve miktar seçin."); return; }
+    setBusy(true); setError("");
+    try {
+      const updated = await api<DeliveryWaiting>(`/api/orders/delivery-waiting/${record.id}/releases/${returningRelease.id}/return`, {
+        method: "POST",
+        body: JSON.stringify({ reason: returnReason.trim(), note: returnNote.trim(), items: items.map(({ waitingItemId, quantity, rollCount, disposition }) => ({ waitingItemId, quantity, rollCount, disposition })) }),
+      });
+      setReturningRelease(null); setReturnDrafts([]); setReturnReason(""); setReturnNote(""); onUpdated(updated);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Müşteri iadesi kaydedilemedi."); }
+    finally { setBusy(false); }
   };
 
   const printDeliveryWaiting = async () => {
@@ -5963,13 +6052,61 @@ function DeliveryWaitingDetail({ record, groupId, language, printSettings, onClo
               })}
             </section>
           </section>}
-          {detailView === "deliveries" && <section className="delivery-release-history"><header><div><b>Bağlı teslimatlar</b><span>Aktife gönderilen ve tamamlanan partiler</span></div><strong>{relatedReleases.length} kayıt</strong></header>{relatedReleases.length ? relatedReleases.map((delivery) => {
-            const items = delivery.items.filter((item) => deliveryReleaseMatchesItems(item, visibleItems));
-            const delivered = Boolean(delivery.deliveredAt);
-            return <article className={delivered ? "delivered" : "active"} key={delivery.id}><div className="delivery-release-head"><span className="delivery-release-status">{delivered ? <Check aria-hidden="true" /> : <Truck aria-hidden="true" />}</span><div><b>{delivery.orderNumber}</b><span>{delivered ? "Teslim edildi" : "Aktif siparişte"}</span></div><time>{new Date(delivery.deliveredAt || delivery.createdAt).toLocaleString(language, { dateStyle: "short", timeStyle: "short" })}</time></div><div className="delivery-release-meta"><span>{delivered ? `Teslim eden: ${delivery.deliveredBy || "—"}` : `Aktife gönderen: ${delivery.createdBy}`}</span>{delivery.despatchNumber && <span>İrsaliye: {delivery.despatchNumber}</span>}</div><ul>{items.map((item, itemIndex) => <li key={`${delivery.id}-${itemIndex}`}><span>{item.productName}<small>{item.productCode || "—"}</small></span><b>{deliveryWaitingAmount(Number(item.deliveredQuantity ?? item.preparedQuantity ?? item.quantity) || 0, Number(item.deliveredRollCount ?? item.preparedRollCount ?? item.orderedRollCount) || 0)}</b></li>)}</ul>{delivery.deliveryNote && <p><NotepadText aria-hidden="true" />{delivery.deliveryNote}</p>}</article>;
-          }) : <div className="delivery-history-empty"><Truck aria-hidden="true" /><b>Henüz teslimat oluşturulmadı</b><span>Ürün bakiyesinden yeni bir teslimat partisi hazırlayabilirsiniz.</span></div>}</section>}
+          {detailView === "deliveries" && <section className="delivery-release-history">
+            <header><div><b>Bağlı teslimatlar</b><span>Teslim edilmemiş parti iptal edilir; teslim edilmiş ürün ayrıca iade alınır.</span></div><strong>{relatedReleases.length} kayıt</strong></header>
+            {relatedReleases.length ? relatedReleases.map((delivery) => {
+              const items = delivery.items.filter((item) => deliveryReleaseMatchesItems(item, visibleItems));
+              const delivered = Boolean(delivery.deliveredAt);
+              const cancelled = Boolean(delivery.cancelledAt);
+              const customerReturns = delivery.returns || [];
+              return <article className={cancelled ? "cancelled" : delivered ? "delivered" : "active"} key={delivery.id}>
+                <div className="delivery-release-head">
+                  <span className="delivery-release-status">{cancelled ? <X aria-hidden="true" /> : delivered ? <Check aria-hidden="true" /> : <Truck aria-hidden="true" />}</span>
+                  <div><b>{delivery.orderNumber}</b><span>{cancelled ? "İptal edildi" : delivered ? "Teslim edildi" : "Aktif siparişte"}</span></div>
+                  <time>{new Date(delivery.cancelledAt || delivery.deliveredAt || delivery.createdAt).toLocaleString(language, { dateStyle: "short", timeStyle: "short" })}</time>
+                  {!cancelled && <div className="delivery-release-row-actions">
+                    {delivered
+                      ? <button type="button" className="secondary" onClick={() => openReturn(delivery)} disabled={busy}><RotateCcw aria-hidden="true" /> İade al</button>
+                      : <button type="button" className="danger-button" onClick={() => { setCancelReason(""); setCancellingRelease(delivery); }} disabled={busy}><X aria-hidden="true" /> İptal et</button>}
+                  </div>}
+                </div>
+                <div className="delivery-release-meta"><span>{cancelled ? `İptal eden: ${delivery.cancelledBy || "—"}` : delivered ? `Teslim eden: ${delivery.deliveredBy || "—"}` : `Aktife gönderen: ${delivery.createdBy}`}</span>{delivery.despatchNumber && <span>İrsaliye: {delivery.despatchNumber}</span>}</div>
+                <ul>{items.map((item, itemIndex) => <li key={`${delivery.id}-${itemIndex}`}><span>{item.productName}<small>{item.productCode || "—"}</small></span><b>{deliveryWaitingAmount(Number(item.deliveredQuantity ?? item.preparedQuantity ?? item.quantity) || 0, Number(item.deliveredRollCount ?? item.preparedRollCount ?? item.orderedRollCount) || 0)}</b></li>)}</ul>
+                {delivery.deliveryNote && <p><NotepadText aria-hidden="true" />{delivery.deliveryNote}</p>}
+                {cancelled && delivery.cancellationReason && <p className="delivery-cancellation-note"><X aria-hidden="true" /><span><b>İptal nedeni</b>{delivery.cancellationReason}</span></p>}
+                {customerReturns.length > 0 && <div className="delivery-customer-returns">
+                  <header><RotateCcw aria-hidden="true" /><b>Müşteri iadeleri</b><span>{customerReturns.length} işlem</span></header>
+                  {customerReturns.map((customerReturn) => <div key={customerReturn.id}><span><b>{customerReturn.reason}</b><small>{customerReturn.createdBy} · {new Date(customerReturn.createdAt).toLocaleString("tr-TR")}</small></span><span>{customerReturn.items.map((item) => `${item.productName}: ${deliveryWaitingAmount(item.quantity, item.rollCount)}`).join(" · ")}</span></div>)}
+                </div>}
+              </article>;
+            }) : <div className="delivery-history-empty"><Truck aria-hidden="true" /><b>Henüz teslimat oluşturulmadı</b><span>Ürün bakiyesinden yeni bir teslimat partisi hazırlayabilirsiniz.</span></div>}
+          </section>}
         </div>
       </Modal>
+      {cancellingRelease && <Modal title="Teslimat partisini iptal et" subtitle={`${cancellingRelease.orderNumber} · Ürünler teslim edilmediği için bekleyen bakiyeye geri açılır.`} onClose={() => !busy && setCancellingRelease(null)} className="delivery-action-modal">
+        <div className="delivery-action-form">
+          <div className="delivery-action-warning"><X aria-hidden="true" /><span><b>Bu işlem iade değildir</b><small>Aktif sipariş iptal edilir; ayrılan miktarlar yeniden teslimat bekleyenlerde görünür.</small></span></div>
+          <label className="field"><span>İptal nedeni</span><textarea rows={4} value={cancelReason} onChange={(event) => setCancelReason(event.target.value)} placeholder="Müşteri vazgeçti, yanlış miktar, mükerrer sipariş…" autoFocus /></label>
+          <div className="modal-actions"><button type="button" className="secondary" disabled={busy} onClick={() => setCancellingRelease(null)}>Vazgeç</button><button type="button" className="danger-button" disabled={busy || !cancelReason.trim()} onClick={() => void cancelDeliveryRelease()}>{busy ? "İptal ediliyor…" : "Partiyi iptal et"}</button></div>
+        </div>
+      </Modal>}
+      {returningRelease && <Modal title="Müşteri iadesi al" subtitle={`${returningRelease.orderNumber} · Yalnız teslim edilmiş miktar kadar iade kaydedilebilir.`} onClose={() => !busy && setReturningRelease(null)} className="delivery-return-modal">
+        <div className="delivery-return-form">
+          <div className="delivery-return-items">{returnDrafts.length ? returnDrafts.map((item, index) => <article className={item.selected ? "selected" : ""} key={`${item.waitingItemId}-${index}`}>
+            <label className="delivery-return-choice"><input type="checkbox" checked={item.selected} onChange={(event) => setReturnDrafts((current) => current.map((entry, entryIndex) => entryIndex === index ? { ...entry, selected: event.target.checked } : entry))} /><span><b>{item.productName}</b><small>{item.productCode || "—"} · İade edilebilir: {deliveryWaitingAmount(item.availableQuantity, item.availableRolls)}</small></span></label>
+            <div className="delivery-return-inputs">
+              <label><span>Metre</span><input type="number" min="0" max={item.availableQuantity} step="0.01" disabled={!item.selected} value={item.quantity || ""} onChange={(event) => setReturnDrafts((current) => current.map((entry, entryIndex) => entryIndex === index ? { ...entry, quantity: Math.min(entry.availableQuantity, Math.max(0, Number(event.target.value))) } : entry))} /></label>
+              <label><span>Rulo</span><input type="number" min="0" max={item.availableRolls} step="1" disabled={!item.selected} value={item.rollCount || ""} onChange={(event) => setReturnDrafts((current) => current.map((entry, entryIndex) => entryIndex === index ? { ...entry, rollCount: Math.min(entry.availableRolls, Math.max(0, Math.trunc(Number(event.target.value)))) } : entry))} /></label>
+              <label><span>Ürün sonucu</span><select disabled={!item.selected} value={item.disposition} onChange={(event) => setReturnDrafts((current) => current.map((entry, entryIndex) => entryIndex === index ? { ...entry, disposition: event.target.value as DeliveryReturnDraft["disposition"] } : entry))}><option value="restock">Sağlam · stoğa al</option><option value="damaged">Hasarlı · ayrı tut</option><option value="discard">Stoğa alma</option></select></label>
+              <button type="button" className="delivery-fill-all" onClick={() => setReturnDrafts((current) => current.map((entry, entryIndex) => entryIndex === index ? { ...entry, selected: true, quantity: entry.availableQuantity, rollCount: entry.availableRolls } : entry))}>Tamamı</button>
+            </div>
+          </article>) : <div className="delivery-history-empty"><Check aria-hidden="true" /><b>İade edilebilir ürün kalmadı</b><span>Bu teslimattaki bütün ürünler daha önce iade alınmış.</span></div>}</div>
+          <label className="field"><span>İade nedeni</span><select value={returnReason} onChange={(event) => setReturnReason(event.target.value)}><option value="">Neden seçin</option><option>Müşteri vazgeçti</option><option>Yanlış ürün gönderildi</option><option>Yanlış miktar gönderildi</option><option>Ürün hasarlı</option><option>Kalite şikâyeti</option><option>Diğer</option></select></label>
+          <label className="field"><span>Açıklama</span><textarea rows={3} value={returnNote} onChange={(event) => setReturnNote(event.target.value)} placeholder="İade teslim alan kişi veya ek açıklama" /></label>
+          <p className="delivery-return-finance-note">Mali işlem otomatik yapılmaz. İade kaydı “mali işlem bekliyor” olarak saklanır.</p>
+          <div className="modal-actions"><button type="button" className="secondary" disabled={busy} onClick={() => setReturningRelease(null)}>Vazgeç</button><button type="button" className="primary" disabled={busy || !returnReason || !returnDrafts.some((item) => item.selected && (item.quantity > 0 || item.rollCount > 0))} onClick={() => void submitCustomerReturn()}>{busy ? "Kaydediliyor…" : "İadeyi kaydet"}</button></div>
+        </div>
+      </Modal>}
       {pdfPreview && (
         <DailyReportPreview
           url={pdfPreview.url}
@@ -14509,16 +14646,17 @@ function SettingsModal({
             <details className="stock-movement-history">
               <summary>Stok kullanım geçmişi <span>{orderStockMovements.length} hareket</span></summary>
               <div className="stock-movement-table">
-                <div className="stock-movement-head"><span>Ürün / Sipariş</span><span>Müşteri</span><span>Giden</span><span>Kesim payı</span><span>Stok çıkışı</span></div>
-                {orderStockMovements.slice(0, 100).map((movement) => (
-                  <div key={movement.id}>
+                <div className="stock-movement-head"><span>Ürün / Sipariş</span><span>Müşteri</span><span>Müşteri miktarı</span><span>Kesim payı</span><span>Stok hareketi</span></div>
+                {orderStockMovements.slice(0, 100).map((movement) => {
+                  const isCustomerReturn = movement.movementType === "customer_return";
+                  return <div className={isCustomerReturn ? "stock-movement-return" : undefined} key={movement.id}>
                     <span><b>{movement.productCode} · {movement.productName}</b><small>{movement.orderNumber} · {new Date(movement.createdAt).toLocaleString("tr-TR")}</small></span>
-                    <span><b>{movement.customerName}</b><small>{movement.createdBy}</small></span>
-                    <strong>{movement.customerQuantity.toLocaleString("tr-TR")} mt</strong>
-                    <strong>{movement.cutAllowanceQuantity.toLocaleString("tr-TR")} mt <small>{movement.cutPieceCount ? `${movement.cutPieceCount} parça` : "tam rulo"}</small></strong>
-                    <strong>{movement.stockQuantity.toLocaleString("tr-TR")} mt</strong>
-                  </div>
-                ))}
+                    <span><b>{movement.customerName}</b><small>{isCustomerReturn ? "Müşteri iadesi" : movement.createdBy}</small></span>
+                    <strong>{isCustomerReturn ? "+" : ""}{movement.customerQuantity.toLocaleString("tr-TR")} mt</strong>
+                    <strong>{isCustomerReturn ? "—" : `${movement.cutAllowanceQuantity.toLocaleString("tr-TR")} mt`} {!isCustomerReturn && <small>{movement.cutPieceCount ? `${movement.cutPieceCount} parça` : "tam rulo"}</small>}</strong>
+                    <strong>{isCustomerReturn ? "+" : "−"}{movement.stockQuantity.toLocaleString("tr-TR")} mt</strong>
+                  </div>;
+                })}
               </div>
             </details>
           )}

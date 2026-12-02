@@ -7780,6 +7780,110 @@ async function handleOrderBoard(req, res, url, parts) {
       return send(res, 201, { data: { waiting: deliveryWaitingSummary(waiting, db), order: orderWithPresence(order, req.authUser) } });
     }
 
+    if (req.method === "POST" && parts[3] === "releases" && parts[4] && parts[5] === "cancel") {
+      const release = (waiting.releases || []).find((entry) => String(entry.id) === String(parts[4]));
+      if (!release) return send(res, 404, { error: "İptal edilecek teslimat partisi bulunamadı." });
+      if (release.deliveredAt) return send(res, 409, { error: "Teslim edilmiş parti iptal edilemez. Teslim edilen ürün için İade al işlemini kullanın." });
+      if (release.cancelledAt) return send(res, 409, { error: "Bu teslimat partisi daha önce iptal edilmiş." });
+      const body = await parseBody(req);
+      const reason = String(body.reason || "").trim().slice(0, 500);
+      if (!reason) return send(res, 400, { error: "İptal nedeni zorunludur." });
+      const now = new Date().toISOString();
+      const actor = req.authUser?.name || "Kullanıcı";
+      release.cancelledAt = now;
+      release.cancelledBy = actor;
+      release.cancellationReason = reason;
+      release.cancellationSource = "delivery_waiting";
+      const linkedOrder = (db.orderBoard || []).find((entry) => String(entry.id) === String(release.orderId));
+      if (linkedOrder && linkedOrder.status !== "delivered") {
+        const previousStatus = linkedOrder.status;
+        linkedOrder.status = "cancelled";
+        linkedOrder.cancelledAt = now;
+        linkedOrder.cancelledBy = actor;
+        linkedOrder.cancellationReason = reason;
+        linkedOrder.updatedAt = now;
+        linkedOrder.history ??= [];
+        linkedOrder.history.push({ status: "cancelled", at: now, by: actor, reason });
+        linkedOrder.audit ??= [];
+        linkedOrder.audit.push({ id: randomUUID(), action: "status", oldValue: previousStatus, newValue: "cancelled", reason, by: actor, userId: req.authUser?.id, at: now });
+        await notifyUsers(db, linkedOrder, orderActivityRecipients(db, linkedOrder), "order_cancelled", "Teslimat partisi iptal edildi", `${actor} tarafından iptal edildi · ${linkedOrder.number} · Sebep: ${reason}`, req.authUser);
+      }
+      waiting.updatedAt = now;
+      waiting.updatedBy = actor;
+      await writeDb(db);
+      return send(res, 200, { data: deliveryWaitingSummary(waiting, db) });
+    }
+
+    if (req.method === "POST" && parts[3] === "releases" && parts[4] && parts[5] === "return") {
+      const release = (waiting.releases || []).find((entry) => String(entry.id) === String(parts[4]));
+      if (!release) return send(res, 404, { error: "İade alınacak teslimat partisi bulunamadı." });
+      if (!release.deliveredAt) return send(res, 409, { error: "Yalnız teslim edilmiş ürünler iade alınabilir. Teslim edilmemiş parti için İptal et işlemini kullanın." });
+      const body = await parseBody(req);
+      const reason = String(body.reason || "").trim().slice(0, 500);
+      if (!reason) return send(res, 400, { error: "İade nedeni zorunludur." });
+      const requested = Array.isArray(body.items) ? body.items : [];
+      const previousReturns = Array.isArray(release.returns) ? release.returns : [];
+      const returnedByItem = new Map();
+      for (const customerReturn of previousReturns) for (const item of customerReturn.items || []) {
+        const key = String(item.waitingItemId || item.productId || item.productCode || "");
+        const current = returnedByItem.get(key) || { quantity: 0, rollCount: 0 };
+        current.quantity += Math.max(0, numberValue(item.quantity));
+        current.rollCount += Math.max(0, Math.trunc(numberValue(item.rollCount)));
+        returnedByItem.set(key, current);
+      }
+      const returnedItems = [];
+      for (const input of requested) {
+        const key = String(input.waitingItemId || input.productId || input.productCode || "");
+        const source = (release.items || []).find((item) => String(item.waitingItemId || item.productId || item.productCode || "") === key);
+        if (!source) return send(res, 400, { error: "İade seçilen ürün teslimat partisinde bulunamadı." });
+        const deliveredQuantity = Math.max(0, numberValue(source.deliveredQuantity ?? source.preparedQuantity ?? source.quantity));
+        const deliveredRolls = Math.max(0, Math.trunc(numberValue(source.deliveredRollCount ?? source.preparedRollCount ?? source.orderedRollCount ?? source.rollCount)));
+        const alreadyReturned = returnedByItem.get(key) || { quantity: 0, rollCount: 0 };
+        const availableQuantity = Math.max(0, deliveredQuantity - alreadyReturned.quantity);
+        const availableRolls = Math.max(0, deliveredRolls - alreadyReturned.rollCount);
+        const quantity = Math.max(0, numberValue(input.quantity));
+        const rollCount = Math.max(0, Math.trunc(numberValue(input.rollCount)));
+        if (!(quantity > 0 || rollCount > 0)) continue;
+        if (quantity > availableQuantity + 0.000001 || rollCount > availableRolls) return send(res, 409, { error: `${source.productName || "Ürün"} için teslim edilenden fazla iade girilemez.` });
+        const disposition = ["restock", "damaged", "discard"].includes(String(input.disposition)) ? String(input.disposition) : "restock";
+        returnedItems.push({ waitingItemId: source.waitingItemId, productId: source.productId, productCode: source.productCode, productName: source.productName, quantity: Number(quantity.toFixed(3)), rollCount, disposition });
+      }
+      if (!returnedItems.length) return send(res, 400, { error: "İade alınacak en az bir ürün ve miktar seçin." });
+      const now = new Date().toISOString();
+      const actor = req.authUser?.name || "Kullanıcı";
+      const returnId = randomUUID();
+      db.orderStockMovements ??= [];
+      for (const item of returnedItems) {
+        if (item.disposition !== "restock") continue;
+        const product = (db.orderCatalog || []).find((entry) => Number(entry.id) === Number(item.productId));
+        if (product) {
+          product.physicalQuantity = Number(((Number(product.physicalQuantity) || 0) + item.quantity).toFixed(3));
+          product.rollCount = Math.max(0, (Number(product.rollCount) || 0) + item.rollCount);
+          product.stockUpdatedAt = now;
+          product.stockUpdatedBy = actor;
+        }
+        db.orderStockMovements.push({
+          id: randomUUID(), orderId: release.orderId, orderNumber: release.orderNumber, customerName: waiting.customerName,
+          productId: item.productId, productCode: item.productCode, productName: item.productName,
+          customerQuantity: item.quantity, cutAllowanceQuantity: 0, cutPieceCount: 0, cutAllowancePerPiece: 0,
+          stockQuantity: item.quantity, rollCount: item.rollCount, movementType: "customer_return", returnId,
+          createdAt: now, createdBy: actor,
+        });
+      }
+      release.returns ??= [];
+      release.returns.push({ id: returnId, reason, note: String(body.note || "").trim().slice(0, 500), items: returnedItems, createdAt: now, createdBy: actor, createdByUserId: req.authUser?.id || null, financialStatus: "pending" });
+      const linkedOrder = (db.orderBoard || []).find((entry) => String(entry.id) === String(release.orderId));
+      if (linkedOrder) {
+        linkedOrder.audit ??= [];
+        linkedOrder.audit.push({ id: randomUUID(), action: "customerReturn", oldValue: release.orderNumber, newValue: returnedItems.map((item) => `${item.productName}: ${item.quantity} mt · ${item.rollCount} rulo`).join(" | "), reason, by: actor, userId: req.authUser?.id, at: now });
+        linkedOrder.updatedAt = now;
+      }
+      waiting.updatedAt = now;
+      waiting.updatedBy = actor;
+      await writeDb(db);
+      return send(res, 201, { data: deliveryWaitingSummary(waiting, db) });
+    }
+
     if (req.method === "POST" && parts[3] === "release") {
       const body = await parseBody(req);
       const summary = deliveryWaitingSummary(waiting);

@@ -6365,9 +6365,14 @@ textarea {
 .delivery-release-history > header { background:var(--surface); }
 .delivery-release-history > article { display:grid; grid-template-columns:1fr; gap:.6rem; margin:.6rem; padding:.8rem; border:1px solid var(--line); border-radius:7px; background:var(--surface); }
 .delivery-release-head { display:flex; align-items:center; gap:.65rem; }
+.delivery-release-row-actions { display:flex; align-items:center; margin-left:.25rem; }
+.delivery-release-row-actions button { min-height:2rem; padding:.4rem .65rem; font-size:.72rem; white-space:nowrap; }
+.delivery-release-row-actions button svg { width:.85rem; height:.85rem; }
 .delivery-release-status { display:grid; width:2rem; height:2rem; flex:0 0 2rem; place-items:center; border-radius:7px; background:#eeeaff; color:#5143ed; }
 .delivery-release-status svg { width:1rem; }
 .delivery-release-history article.delivered .delivery-release-status { background:#e8f7f2; color:#08775e; }
+.delivery-release-history article.cancelled .delivery-release-status { background:#fff0f1; color:#c5303d; }
+.delivery-release-history article.cancelled { opacity:.82; }
 .delivery-release-head > div { display:grid; gap:.08rem; }
 .delivery-release-head > div span { color:var(--muted); font-size:.72rem; }
 .delivery-release-head time { margin-left:auto; color:var(--muted); font-size:.7rem; }
@@ -6378,6 +6383,36 @@ textarea {
 .delivery-release-history li small { color:var(--muted); font-size:.68rem; }
 .delivery-release-history article > p { display:flex; align-items:flex-start; gap:.4rem; grid-column:auto; padding:.5rem .55rem; }
 .delivery-release-history article > p svg { width:.9rem; flex:0 0 .9rem; }
+.delivery-release-history article > p.delivery-cancellation-note { border:1px solid #ffc9cd; background:#fff5f5; color:#9d2630; }
+.delivery-cancellation-note > span { display:grid; gap:.12rem; }
+.delivery-customer-returns { display:grid; gap:.45rem; padding:.7rem; border:1px solid #a7e8d2; border-radius:8px; background:#f0fcf8; }
+.delivery-customer-returns > header { display:flex; align-items:center; gap:.4rem; color:#08775e; }
+.delivery-customer-returns > header svg { width:.9rem; height:.9rem; }
+.delivery-customer-returns > header span { margin-left:auto; font-size:.68rem; }
+.delivery-customer-returns > div { display:grid; grid-template-columns:minmax(9rem,.65fr) minmax(14rem,1.35fr); gap:.75rem; padding-top:.45rem; border-top:1px solid #ccefe3; color:var(--muted); font-size:.72rem; }
+.delivery-customer-returns > div > span:first-child { display:grid; gap:.1rem; color:var(--text); }
+.delivery-customer-returns small { color:var(--muted); font-size:.66rem; }
+.modal.delivery-action-modal { width:min(32rem,calc(100vw - 2rem)); }
+.modal.delivery-return-modal { width:min(58rem,calc(100vw - 2rem)); }
+.delivery-action-form,.delivery-return-form { display:grid; gap:1rem; }
+.delivery-action-warning { display:flex; align-items:flex-start; gap:.7rem; padding:.8rem; border:1px solid #ffc4c7; border-radius:9px; background:#fff5f5; color:#a01923; }
+.delivery-action-warning > svg { width:1.15rem; height:1.15rem; flex:0 0 1.15rem; margin-top:.1rem; }
+.delivery-action-warning > span { display:grid; gap:.15rem; }
+.delivery-action-warning small { color:#8d5358; line-height:1.45; }
+.delivery-return-items { display:grid; gap:.65rem; max-height:min(48vh,27rem); overflow:auto; padding-right:.2rem; }
+.delivery-return-items > article { display:grid; gap:.7rem; padding:.8rem; border:1px solid var(--line); border-radius:10px; background:var(--soft); }
+.delivery-return-items > article.selected { border-color:#8b7cf6; background:#f7f5ff; box-shadow:0 0 0 1px rgba(92,70,238,.06); }
+.delivery-return-choice { display:flex; align-items:flex-start; gap:.6rem; cursor:pointer; }
+.delivery-return-choice input { margin-top:.2rem; }
+.delivery-return-choice > span { display:grid; gap:.12rem; }
+.delivery-return-choice small { color:var(--muted); }
+.delivery-return-inputs { display:grid; grid-template-columns:minmax(7rem,.7fr) minmax(6rem,.55fr) minmax(12rem,1.25fr) auto; gap:.55rem; align-items:end; }
+.delivery-return-inputs label { display:grid; gap:.3rem; color:var(--muted); font-size:.72rem; }
+.delivery-return-inputs input,.delivery-return-inputs select { width:100%; min-height:2.55rem; }
+.delivery-fill-all { min-height:2.55rem; padding:.55rem .7rem; border:1px solid var(--line); border-radius:8px; background:var(--surface); color:var(--brand); font-weight:700; }
+.delivery-return-finance-note { margin:0; padding:.7rem .8rem; border:1px solid #f1ca76; border-radius:8px; background:#fff9ec; color:#76520d; font-size:.78rem; line-height:1.45; }
+.stock-movement-table > .stock-movement-return { background:#f0fcf8; }
+.stock-movement-table > .stock-movement-return strong { color:#08775e; }
 .delivery-history-empty { display:grid; justify-items:center; gap:.25rem; margin:.6rem; border:1px dashed var(--line); border-radius:7px; background:var(--surface); }
 .delivery-history-empty svg { width:1.5rem; }
 .delivery-history-empty span { font-size:.75rem; }
@@ -6516,8 +6551,14 @@ textarea {
   .delivery-product-metrics b { overflow:hidden; font-size:.66rem; text-overflow:ellipsis; white-space:nowrap; }
   .delivery-release-history > article { grid-template-columns:1fr; }
   .delivery-release-head { align-items:flex-start; }
-  .delivery-release-head time { max-width:6.5rem; text-align:right; }
+  .delivery-release-head time { margin-left:auto; max-width:6.5rem; text-align:right; }
+  .delivery-release-row-actions { flex:0 0 100%; margin:.15rem 0 0 2.45rem; }
+  .delivery-release-row-actions button { width:100%; justify-content:center; }
   .delivery-release-history li { align-items:flex-start; }
+  .delivery-customer-returns > div { grid-template-columns:1fr; gap:.25rem; }
+  .modal.delivery-action-modal,.modal.delivery-return-modal { width:calc(100vw - 1rem); }
+  .delivery-return-inputs { grid-template-columns:1fr 1fr; }
+  .delivery-return-inputs label:nth-child(3),.delivery-fill-all { grid-column:1/-1; }
   .defer-delivery-modal { width:calc(100vw - 1rem); }
   .defer-delivery-options > label { grid-template-columns:auto minmax(0,1fr); }
   .defer-delivery-options > label > span:last-child { grid-column:2; text-align:left; }
