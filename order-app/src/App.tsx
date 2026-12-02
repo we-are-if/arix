@@ -9137,7 +9137,7 @@ function ApprovalFormsPage({
               const submittedAt = approvalSubmittedAt(form);
               const waitLevel = submittedAt ? approvalWaitLevel(submittedAt, nowTick) : "";
               return (
-                <div className={`approval-form-row ${openVersionsId === order.id ? "has-version-menu" : ""}`} key={order.id} role="button" tabIndex={0} onMouseEnter={() => {
+                <div className="approval-form-row" key={order.id} role="button" tabIndex={0} onMouseEnter={() => {
                   if (!offer && versions.length === 1 && versions[0].isCurrent) prefetchOrderPdf({ ...order, approvalForm: versions[0].form });
                 }} onClick={() => {
                   if (offer) { setShowingOffer(offer); return; }

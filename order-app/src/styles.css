@@ -1503,7 +1503,6 @@ textarea {
 .approval-forms-empty { display:grid; min-height:280px; place-items:center; align-content:center; gap:7px; border:1px dashed #d9dfea; border-radius:10px; background:#fff; color:#748096; text-align:center; }
 .approval-forms-empty svg { width:36px; height:36px; color:#5145e5; }
 .approval-forms-empty b { color:#253047; }
-.approval-form-row.has-version-menu { z-index:90; }
 .approval-version-menu { position:absolute; z-index:100; top:calc(100% - 4px); left:12px; display:grid; width:290px; max-height:310px; overflow:auto; border:1px solid #d8deea; border-radius:8px; background:#fff; padding:5px; box-shadow:0 16px 38px rgba(24,32,51,.18); cursor:default; }
 .approval-version-menu-item { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; border-bottom:1px solid #edf0f4; border-radius:6px; }
 .approval-version-menu-item:last-child { border-bottom:0; }
