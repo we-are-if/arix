@@ -876,11 +876,24 @@ type DeliveryWaitingItem = {
   releasedRollCount: number;
   deliveredQuantity: number;
   deliveredRollCount: number;
+  cancelledQuantity: number;
+  cancelledRollCount: number;
   remainingQuantity: number;
   remainingRollCount: number;
+  cancellations?: DeliveryBalanceCancellation[];
   sourceGroupId?: string;
   sourceGroupLabel?: string;
   sourceGroupRange?: string;
+};
+
+type DeliveryBalanceCancellation = {
+  id: string;
+  quantity: number;
+  rollCount: number;
+  reason: string;
+  note?: string;
+  createdAt: string;
+  createdBy: string;
 };
 
 type DeliveryWaitingRelease = {
@@ -5247,17 +5260,18 @@ function deliveryBalanceProgress(item: DeliveryWaitingItem) {
   const total = item.quantity > 0 ? item.quantity : item.orderedRollCount;
   const delivered = item.quantity > 0 ? item.deliveredQuantity : item.deliveredRollCount;
   const active = item.quantity > 0 ? item.releasedQuantity : item.releasedRollCount;
-  if (!(total > 0)) return { delivered: 0, active: 0 };
+  const cancelled = item.quantity > 0 ? item.cancelledQuantity : item.cancelledRollCount;
+  if (!(total > 0)) return { delivered: 0, active: 0, cancelled: 0 };
   const deliveredPercent = Math.min(100, Math.max(0, (delivered / total) * 100));
   const activePercent = Math.min(100 - deliveredPercent, Math.max(0, (active / total) * 100));
-  return { delivered: deliveredPercent, active: activePercent };
+  const cancelledPercent = Math.min(100 - deliveredPercent - activePercent, Math.max(0, (cancelled / total) * 100));
+  return { delivered: deliveredPercent, active: activePercent, cancelled: cancelledPercent };
 }
 
 function DeliveryWaitingPage({ records, onOpen }: { records: DeliveryWaiting[]; onOpen: (record: DeliveryWaiting, groupId: string) => void; language: Language }) {
   const [search, setSearch] = useState("");
-  const openRecords = records.filter((record) => record.status !== "completed");
   const query = search.trim().toLocaleLowerCase("tr");
-  const cards = openRecords
+  const allCards = records
     .flatMap((record) => deliveryWaitingGroups(record.items).map((group) => ({ record, group })))
     .filter(({ record, group }) => {
       if (!query) return true;
@@ -5265,6 +5279,8 @@ function DeliveryWaitingPage({ records, onOpen }: { records: DeliveryWaiting[]; 
         .toLocaleLowerCase("tr")
         .includes(query);
     });
+  const cards = allCards.filter(({ record }) => record.status !== "completed");
+  const completedCards = allCards.filter(({ record }) => record.status === "completed");
   const customerGroups = [...cards.reduce((groups, card) => {
     const customerKey = card.record.customerName.trim().toLocaleLowerCase("tr");
     const current = groups.get(customerKey) || { customerName: card.record.customerName, cards: [] as typeof cards };
@@ -5309,6 +5325,14 @@ function DeliveryWaitingPage({ records, onOpen }: { records: DeliveryWaiting[]; 
         </button>;
       })}</div></section>)}
     </div> : <div className="delivery-waiting-empty"><Truck aria-hidden="true" /><b>Bekleyen teslimat yok</b><span>Teslimatı ertelenen satışlar burada görünecek.</span></div>}
+    {completedCards.length > 0 && <details className="delivery-waiting-completed">
+      <summary>Tamamlanan ve kapatılan bakiyeler <b>{completedCards.length}</b></summary>
+      <div>{completedCards.map(({ record, group }) => {
+        const cancelled = group.items.reduce((sum, item) => sum + (item.cancelledQuantity || 0), 0);
+        const cancelledRolls = group.items.reduce((sum, item) => sum + (item.cancelledRollCount || 0), 0);
+        return <button type="button" key={`${record.id}-${group.id}`} onClick={() => onOpen(record, group.id)}><Check aria-hidden="true" /><span><b>{record.customerName}</b><small>{group.label} · {cancelled > 0 || cancelledRolls > 0 ? `Bakiyeden iptal: ${deliveryWaitingAmount(cancelled, cancelledRolls)}` : "Teslimat tamamlandı"}</small></span></button>;
+      })}</div>
+    </details>}
   </section>;
 }
 
@@ -5325,6 +5349,8 @@ function buildDeliveryWaitingPrintHtml({
   activeRolls,
   deliveredQuantity,
   deliveredRolls,
+  cancelledQuantity,
+  cancelledRolls,
   printSettings,
 }: {
   record: DeliveryWaiting;
@@ -5339,6 +5365,8 @@ function buildDeliveryWaitingPrintHtml({
   activeRolls: number;
   deliveredQuantity: number;
   deliveredRolls: number;
+  cancelledQuantity: number;
+  cancelledRolls: number;
   printSettings?: CompanyPrintSettings;
 }) {
   const companyName = printSettings?.companyName || "ERSAFOLYO MİMARLIK DEKORASYON SAN. TİC. LTD. ŞTİ.";
@@ -5361,6 +5389,7 @@ function buildDeliveryWaitingPrintHtml({
       <td class="num"><b>${deliveryWaitingAmount(item.quantity, item.orderedRollCount)}</b></td>
       <td class="num" style="color: #15803d;">${deliveryWaitingAmount(item.deliveredQuantity, item.deliveredRollCount)}</td>
       <td class="num" style="color: #4338ca;">${deliveryWaitingAmount(item.releasedQuantity, item.releasedRollCount)}</td>
+      <td class="num" style="color: #b42330;">${deliveryWaitingAmount(item.cancelledQuantity || 0, item.cancelledRollCount || 0)}</td>
       <td class="num remaining-cell">${deliveryWaitingAmount(item.remainingQuantity, item.remainingRollCount)}</td>
       <td style="text-align: center;">
         <span class="dw-badge ${itemDone ? "dw-badge-done" : "dw-badge-waiting"}">
@@ -5389,17 +5418,18 @@ function buildDeliveryWaitingPrintHtml({
       <tbody>
         ${relatedReleases.map((rel) => {
           const isDelivered = Boolean(rel.deliveredAt);
+          const isCancelled = Boolean(rel.cancelledAt);
           const relItems = rel.items.filter((item) => deliveryReleaseMatchesItems(item, visibleItems));
           return `<tr>
             <td><b style="color: #1e293b;">${escapeHtml(rel.orderNumber)}</b></td>
             <td><span style="font-family: monospace; font-weight: 600;">${escapeHtml(rel.despatchNumber || "—")}</span></td>
-            <td>${new Date(rel.deliveredAt || rel.createdAt).toLocaleString("tr-TR", { dateStyle: "short", timeStyle: "short" })}</td>
+            <td>${new Date(rel.cancelledAt || rel.deliveredAt || rel.createdAt).toLocaleString("tr-TR", { dateStyle: "short", timeStyle: "short" })}</td>
             <td>
-              <span class="dw-badge ${isDelivered ? "dw-badge-done" : "dw-badge-waiting"}">
-                ${isDelivered ? "Teslim Edildi" : "Aktif Siparişte"}
+              <span class="dw-badge ${isCancelled ? "dw-badge-cancelled" : isDelivered ? "dw-badge-done" : "dw-badge-waiting"}">
+                ${isCancelled ? "İptal Edildi" : isDelivered ? "Teslim Edildi" : "Aktif Siparişte"}
               </span>
             </td>
-            <td>${escapeHtml(isDelivered ? `Teslim: ${rel.deliveredBy || "—"}` : `Gönderen: ${rel.createdBy}`)}</td>
+            <td>${escapeHtml(isCancelled ? `İptal: ${rel.cancelledBy || "—"}` : isDelivered ? `Teslim: ${rel.deliveredBy || "—"}` : `Gönderen: ${rel.createdBy}`)}</td>
             <td>
               ${relItems.map((item) => `<div>${escapeHtml(item.productName)}: <b>${deliveryWaitingAmount(Number(item.deliveredQuantity ?? item.preparedQuantity ?? item.quantity) || 0, Number(item.deliveredRollCount ?? item.preparedRollCount ?? item.orderedRollCount) || 0)}</b></div>`).join("")}
               ${rel.deliveryNote ? `<div style="color: #64748b; font-style: italic; margin-top: 0.5mm;">Not: ${escapeHtml(rel.deliveryNote)}</div>` : ""}
@@ -5430,7 +5460,7 @@ function buildDeliveryWaitingPrintHtml({
     .dw-customer-box { display: flex; justify-content: space-between; align-items: center; background: #f8fafc; border: 1px solid #e2e8f0; border-left: 3.5px solid #5545ef; border-radius: 4px; padding: 2.5mm 3.5mm; margin-bottom: 3.5mm; }
     .dw-customer-name { font-size: 10.5pt; font-weight: 800; color: #0f172a; }
     .dw-customer-ref { font-size: 7.5pt; color: #64748b; margin-top: 0.5mm; }
-    .dw-kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2.5mm; margin-bottom: 4mm; }
+    .dw-kpi-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 2mm; margin-bottom: 4mm; }
     .dw-kpi { border: 1px solid #e2e8f0; border-radius: 4px; padding: 2mm 2.5mm; background: #fbfcfe; }
     .dw-kpi small { display: block; font-size: 6.5pt; color: #64748b; font-weight: 600; text-transform: uppercase; }
     .dw-kpi b { display: block; font-size: 9.5pt; font-weight: 800; color: #1e293b; margin-top: 0.8mm; }
@@ -5440,6 +5470,8 @@ function buildDeliveryWaitingPrintHtml({
     .dw-kpi.active b { color: #4338ca; }
     .dw-kpi.delivered { border-color: #bbf7d0; background: #f0fdf4; border-left: 3px solid #22c55e; }
     .dw-kpi.delivered b { color: #15803d; }
+    .dw-kpi.cancelled { border-color: #fecdd3; background: #fff5f6; border-left: 3px solid #e05260; }
+    .dw-kpi.cancelled b { color: #b42330; }
     .dw-table { width: 100%; border-collapse: collapse; font-size: 7.8pt; margin-bottom: 4mm; }
     .dw-table th { background: #f1f5f9; color: #334155; font-weight: 700; padding: 1.8mm 2mm; text-align: left; border: 1px solid #cbd5e1; font-size: 7.2pt; }
     .dw-table td { padding: 1.8mm 2mm; border: 1px solid #e2e8f0; vertical-align: middle; }
@@ -5450,6 +5482,7 @@ function buildDeliveryWaitingPrintHtml({
     .dw-badge { display: inline-block; padding: 0.5mm 1.8mm; border-radius: 3px; font-size: 6.5pt; font-weight: 700; }
     .dw-badge-waiting { background: #fef3c7; color: #92400e; border: 1px solid #fde68a; }
     .dw-badge-done { background: #dcfce7; color: #166534; border: 1px solid #bbf7d0; }
+    .dw-badge-cancelled { background: #fff1f2; color: #b42330; border: 1px solid #fecdd3; }
     .dw-section-title { font-size: 8.5pt; font-weight: 800; color: #1e293b; margin: 3.5mm 0 1.5mm; display: flex; align-items: center; justify-content: space-between; }
     .dw-history-table { width: 100%; border-collapse: collapse; font-size: 7.2pt; margin-bottom: 4mm; }
     .dw-history-table th { background: #f8fafc; color: #475569; font-weight: 700; padding: 1.5mm 2mm; text-align: left; border: 1px solid #e2e8f0; }
@@ -5513,6 +5546,10 @@ function buildDeliveryWaitingPrintHtml({
         <small>Teslim Edildi</small>
         <b>${deliveryWaitingAmount(deliveredQuantity, deliveredRolls)}</b>
       </div>
+      <div class="dw-kpi cancelled">
+        <small>Bakiyeden İptal</small>
+        <b>${deliveryWaitingAmount(cancelledQuantity, cancelledRolls)}</b>
+      </div>
     </div>
 
     <table class="dw-table">
@@ -5520,11 +5557,13 @@ function buildDeliveryWaitingPrintHtml({
         <tr>
           <th style="width: 5%;">#</th>
           <th style="width: 14%;">Ürün Kodu</th>
-          <th style="width: 33%;">Ürün Adı</th>
-          <th class="num" style="width: 12%;">Toplam</th>
-          <th class="num" style="width: 12%;">Teslim Edilen</th>
-          <th class="num" style="width: 12%;">Aktif</th>
-          <th class="num" style="width: 12%;">Kalan Bakiye</th>
+          <th style="width: 24%;">Ürün Adı</th>
+          <th class="num" style="width: 10%;">Toplam</th>
+          <th class="num" style="width: 10%;">Teslim</th>
+          <th class="num" style="width: 10%;">Aktif</th>
+          <th class="num" style="width: 10%;">İptal</th>
+          <th class="num" style="width: 10%;">Kalan</th>
+          <th style="width: 7%;">Durum</th>
         </tr>
       </thead>
       <tbody>
@@ -5536,7 +5575,9 @@ function buildDeliveryWaitingPrintHtml({
           <th class="num">${deliveryWaitingAmount(totalQuantity, totalRolls)}</th>
           <th class="num" style="color: #15803d;">${deliveryWaitingAmount(deliveredQuantity, deliveredRolls)}</th>
           <th class="num" style="color: #4338ca;">${deliveryWaitingAmount(activeQuantity, activeRolls)}</th>
+          <th class="num" style="color: #b42330;">${deliveryWaitingAmount(cancelledQuantity, cancelledRolls)}</th>
           <th class="num" style="color: #b45309; font-weight: 800;">${deliveryWaitingAmount(remainingQuantity, remainingRolls)}</th>
+          <th></th>
         </tr>
       </tfoot>
     </table>
@@ -5572,6 +5613,11 @@ function DeliveryWaitingDetail({ record, groupId, language, printSettings, onClo
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [editQtyDraft, setEditQtyDraft] = useState("");
   const [editRollDraft, setEditRollDraft] = useState("");
+  const [cancellingBalanceItem, setCancellingBalanceItem] = useState<DeliveryWaitingItem | null>(null);
+  const [balanceCancelQuantity, setBalanceCancelQuantity] = useState("");
+  const [balanceCancelRolls, setBalanceCancelRolls] = useState("");
+  const [balanceCancelReason, setBalanceCancelReason] = useState("");
+  const [balanceCancelNote, setBalanceCancelNote] = useState("");
   const [cancellingRelease, setCancellingRelease] = useState<DeliveryWaitingRelease | null>(null);
   const [cancelReason, setCancelReason] = useState("");
   const [returningRelease, setReturningRelease] = useState<DeliveryWaitingRelease | null>(null);
@@ -5613,6 +5659,8 @@ function DeliveryWaitingDetail({ record, groupId, language, printSettings, onClo
   const totalRolls = visibleItems.reduce((sum, item) => sum + item.orderedRollCount, 0);
   const remainingQuantity = visibleItems.reduce((sum, item) => sum + item.remainingQuantity, 0);
   const remainingRolls = visibleItems.reduce((sum, item) => sum + item.remainingRollCount, 0);
+  const cancelledQuantity = visibleItems.reduce((sum, item) => sum + (item.cancelledQuantity || 0), 0);
+  const cancelledRolls = visibleItems.reduce((sum, item) => sum + (item.cancelledRollCount || 0), 0);
   const activeQuantity = visibleItems.reduce((sum, item) => sum + item.releasedQuantity, 0);
   const activeRolls = visibleItems.reduce((sum, item) => sum + item.releasedRollCount, 0);
   const deliveredQuantity = visibleItems.reduce((sum, item) => sum + item.deliveredQuantity, 0);
@@ -5719,6 +5767,34 @@ function DeliveryWaitingDetail({ record, groupId, language, printSettings, onClo
     }
   };
 
+  const openBalanceCancellation = (item: DeliveryWaitingItem) => {
+    setBalanceCancelQuantity("");
+    setBalanceCancelRolls("");
+    setBalanceCancelReason("");
+    setBalanceCancelNote("");
+    setCancellingBalanceItem(item);
+  };
+
+  const cancelWaitingBalance = async () => {
+    if (!cancellingBalanceItem || busy) return;
+    const quantity = Math.max(0, Number(balanceCancelQuantity.replace(",", ".")) || 0);
+    const rollCount = Math.max(0, Math.trunc(Number(balanceCancelRolls) || 0));
+    if (!(quantity > 0 || rollCount > 0) || !balanceCancelReason.trim()) return;
+    setBusy(true); setError("");
+    try {
+      const updated = await api<DeliveryWaiting>(`/api/orders/delivery-waiting/${record.id}/items/${cancellingBalanceItem.id}/cancel`, {
+        method: "POST",
+        body: JSON.stringify({ quantity, rollCount, reason: balanceCancelReason.trim(), note: balanceCancelNote.trim() }),
+      });
+      setCancellingBalanceItem(null);
+      onUpdated(updated);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Ürün bakiyesi iptal edilemedi.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const openReturn = (delivery: DeliveryWaitingRelease) => {
     const returnedByItem = new Map<string, { quantity: number; rolls: number }>();
     for (const customerReturn of delivery.returns || []) for (const item of customerReturn.items || []) {
@@ -5783,6 +5859,8 @@ function DeliveryWaitingDetail({ record, groupId, language, printSettings, onClo
       activeRolls,
       deliveredQuantity,
       deliveredRolls,
+      cancelledQuantity,
+      cancelledRolls,
       printSettings,
     });
     const frame = document.createElement("iframe");
@@ -5830,6 +5908,8 @@ function DeliveryWaitingDetail({ record, groupId, language, printSettings, onClo
         activeRolls,
         deliveredQuantity,
         deliveredRolls,
+        cancelledQuantity,
+        cancelledRolls,
         printSettings,
       });
       stage.innerHTML = html;
@@ -5890,8 +5970,9 @@ function DeliveryWaitingDetail({ record, groupId, language, printSettings, onClo
           <section className="delivery-detail-overview">
             <article className="total"><small>Fatura toplamı</small><b>{deliveryWaitingAmount(totalQuantity, totalRolls)}</b><span>{visibleItems.length} ürün</span></article>
             <article className="remaining"><small>Kalan bakiye</small><b>{deliveryWaitingAmount(remainingQuantity, remainingRolls)}</b><span>Teslimat bekliyor</span></article>
-            <article className="active"><small>Aktif siparişte</small><b>{deliveryWaitingAmount(activeQuantity, activeRolls)}</b><span>{relatedReleases.filter((entry) => !entry.deliveredAt).length} açık parti</span></article>
+            <article className="active"><small>Aktif siparişte</small><b>{deliveryWaitingAmount(activeQuantity, activeRolls)}</b><span>{relatedReleases.filter((entry) => !entry.deliveredAt && !entry.cancelledAt).length} açık parti</span></article>
             <article className="delivered"><small>Teslim edildi</small><b>{deliveryWaitingAmount(deliveredQuantity, deliveredRolls)}</b><span>{relatedReleases.filter((entry) => entry.deliveredAt).length} tamamlanan parti</span></article>
+            <article className="cancelled"><small>Bakiyeden iptal</small><b>{deliveryWaitingAmount(cancelledQuantity, cancelledRolls)}</b><span>Müşteri bakiyesinden düşüldü</span></article>
           </section>
           <div className="delivery-detail-toolbar">
             <div className="delivery-detail-tabs" role="tablist">
@@ -5945,7 +6026,7 @@ function DeliveryWaitingDetail({ record, groupId, language, printSettings, onClo
               {visibleItems.map((item) => {
                 const progress = deliveryBalanceProgress(item);
                 const isEditingThis = editingItemId === item.id;
-                const hasCommitted = item.releasedQuantity > 0.000001 || item.deliveredQuantity > 0.000001 || item.releasedRollCount > 0 || item.deliveredRollCount > 0;
+                const hasCommitted = item.releasedQuantity > 0.000001 || item.deliveredQuantity > 0.000001 || item.cancelledQuantity > 0.000001 || item.releasedRollCount > 0 || item.deliveredRollCount > 0 || item.cancelledRollCount > 0;
                 return (
                   <article className="delivery-balance-row" key={item.id}>
                     <header>
@@ -5986,6 +6067,18 @@ function DeliveryWaitingDetail({ record, groupId, language, printSettings, onClo
                             )}
                           </>
                         )}
+                        {!isEditingThis && (item.remainingQuantity > 0.000001 || item.remainingRollCount > 0) && (
+                          <button
+                            type="button"
+                            className="delivery-balance-cancel-button"
+                            disabled={busy}
+                            onClick={() => openBalanceCancellation(item)}
+                            title="Kalan ürün bakiyesini kısmen veya tamamen iptal et"
+                          >
+                            <X size={13} aria-hidden="true" />
+                            <span>Bakiyeden iptal</span>
+                          </button>
+                        )}
                         <em>{item.remainingQuantity > 0 || item.remainingRollCount > 0 ? "Bekliyor" : "Tamamlandı"}</em>
                       </div>
                     </header>
@@ -5996,7 +6089,7 @@ function DeliveryWaitingDetail({ record, groupId, language, printSettings, onClo
                           <span>Toplam Metre (mt)</span>
                           <input
                             type="number"
-                            min={Math.max(0, Number((item.releasedQuantity + item.deliveredQuantity).toFixed(3)))}
+                            min={Math.max(0, Number((item.releasedQuantity + item.deliveredQuantity + (item.cancelledQuantity || 0)).toFixed(3)))}
                             step="0.01"
                             value={editQtyDraft}
                             onChange={(e) => setEditQtyDraft(e.target.value)}
@@ -6009,7 +6102,7 @@ function DeliveryWaitingDetail({ record, groupId, language, printSettings, onClo
                           <span>Toplam Rulo</span>
                           <input
                             type="number"
-                            min={Math.max(0, item.releasedRollCount + item.deliveredRollCount)}
+                            min={Math.max(0, item.releasedRollCount + item.deliveredRollCount + (item.cancelledRollCount || 0))}
                             step="1"
                             value={editRollDraft}
                             onChange={(e) => setEditRollDraft(e.target.value)}
@@ -6040,13 +6133,18 @@ function DeliveryWaitingDetail({ record, groupId, language, printSettings, onClo
                       </div>
                     )}
 
-                    <div className="delivery-product-progress"><i className="delivered" style={{ width: `${progress.delivered}%` }} /><i className="active" style={{ width: `${progress.active}%` }} /></div>
+                    <div className="delivery-product-progress"><i className="delivered" style={{ width: `${progress.delivered}%` }} /><i className="active" style={{ width: `${progress.active}%` }} /><i className="cancelled" style={{ width: `${progress.cancelled}%` }} /></div>
                     <div className="delivery-product-metrics">
                       <span className="total"><small>Toplam</small><b>{deliveryWaitingAmount(item.quantity, item.orderedRollCount)}</b></span>
                       <span className="active"><small>Aktif siparişte</small><b>{deliveryWaitingAmount(item.releasedQuantity, item.releasedRollCount)}</b></span>
                       <span className="delivered"><small>Teslim edildi</small><b>{deliveryWaitingAmount(item.deliveredQuantity, item.deliveredRollCount)}</b></span>
+                      <span className="cancelled"><small>İptal edildi</small><b>{deliveryWaitingAmount(item.cancelledQuantity || 0, item.cancelledRollCount || 0)}</b></span>
                       <span className="remaining"><small>Kalan</small><b>{deliveryWaitingAmount(item.remainingQuantity, item.remainingRollCount)}</b></span>
                     </div>
+                    {Boolean(item.cancellations?.length) && <details className="delivery-balance-cancellation-history">
+                      <summary>İptal geçmişi <span>{item.cancellations!.length} işlem</span></summary>
+                      {item.cancellations!.map((entry) => <div key={entry.id}><span><b>{entry.reason}</b><small>{entry.createdBy} · {new Date(entry.createdAt).toLocaleString("tr-TR")}</small></span><strong>{deliveryWaitingAmount(entry.quantity, entry.rollCount)}</strong>{entry.note && <p>{entry.note}</p>}</div>)}
+                    </details>}
                   </article>
                 );
               })}
@@ -6083,6 +6181,19 @@ function DeliveryWaitingDetail({ record, groupId, language, printSettings, onClo
           </section>}
         </div>
       </Modal>
+      {cancellingBalanceItem && <Modal title="Ürün bakiyesinden iptal et" subtitle={`${cancellingBalanceItem.productCode || "Ürün"} · ${cancellingBalanceItem.productName}`} onClose={() => !busy && setCancellingBalanceItem(null)} className="delivery-action-modal">
+        <div className="delivery-action-form">
+          <div className="delivery-balance-cancel-summary"><span><small>Kalan bakiye</small><b>{deliveryWaitingAmount(cancellingBalanceItem.remainingQuantity, cancellingBalanceItem.remainingRollCount)}</b></span><p>Yalnız teslimat bekleyen miktar düşer. Teslim edilmiş ürün için İade al kullanılmalıdır.</p></div>
+          <div className="delivery-balance-cancel-inputs">
+            <label className="field"><span>İptal metre</span><input type="number" min="0" max={cancellingBalanceItem.remainingQuantity} step="0.01" value={balanceCancelQuantity} onChange={(event) => setBalanceCancelQuantity(event.target.value)} placeholder="0" autoFocus /></label>
+            <label className="field"><span>İptal rulo</span><input type="number" min="0" max={cancellingBalanceItem.remainingRollCount} step="1" value={balanceCancelRolls} onChange={(event) => setBalanceCancelRolls(event.target.value)} placeholder="0" /></label>
+            <button type="button" className="secondary delivery-balance-cancel-all" onClick={() => { setBalanceCancelQuantity(String(cancellingBalanceItem.remainingQuantity || "")); setBalanceCancelRolls(String(cancellingBalanceItem.remainingRollCount || "")); }}>Kalanın tamamı</button>
+          </div>
+          <label className="field"><span>İptal nedeni</span><select value={balanceCancelReason} onChange={(event) => setBalanceCancelReason(event.target.value)}><option value="">Neden seçin</option><option>Müşteri vazgeçti</option><option>Fazla sipariş girildi</option><option>Yanlış ürün girildi</option><option>Fiyat anlaşmazlığı</option><option>Termin süresi</option><option>Diğer</option></select></label>
+          <label className="field"><span>Açıklama</span><textarea rows={3} value={balanceCancelNote} onChange={(event) => setBalanceCancelNote(event.target.value)} placeholder="İptalle ilgili ek açıklama" /></label>
+          <div className="modal-actions"><button type="button" className="secondary" disabled={busy} onClick={() => setCancellingBalanceItem(null)}>Vazgeç</button><button type="button" className="danger-button" disabled={busy || !balanceCancelReason || !((Number(balanceCancelQuantity.replace(",", ".")) || 0) > 0 || (Number(balanceCancelRolls) || 0) > 0)} onClick={() => void cancelWaitingBalance()}>{busy ? "Kaydediliyor…" : "Bakiyeyi iptal et"}</button></div>
+        </div>
+      </Modal>}
       {cancellingRelease && <Modal title="Teslimat partisini iptal et" subtitle={`${cancellingRelease.orderNumber} · Ürünler teslim edilmediği için bekleyen bakiyeye geri açılır.`} onClose={() => !busy && setCancellingRelease(null)} className="delivery-action-modal">
         <div className="delivery-action-form">
           <div className="delivery-action-warning"><X aria-hidden="true" /><span><b>Bu işlem iade değildir</b><small>Aktif sipariş iptal edilir; ayrılan miktarlar yeniden teslimat bekleyenlerde görünür.</small></span></div>

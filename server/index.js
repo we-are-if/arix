@@ -5665,14 +5665,23 @@ function deliveryWaitingSummary(record, db = null) {
     const key = String(item.id || deliveryItemKey(item));
     const released = releasedByItem.get(key) || { quantity: 0, rollCount: 0 };
     const delivered = deliveredByItem.get(key) || { quantity: 0, rollCount: 0 };
+    const cancellations = Array.isArray(item.cancellations) ? item.cancellations : [];
+    const cancelled = cancellations.reduce((result, entry) => {
+      result.quantity += Math.max(0, numberValue(entry.quantity));
+      result.rollCount += Math.max(0, Math.trunc(numberValue(entry.rollCount)));
+      return result;
+    }, { quantity: 0, rollCount: 0 });
     return {
       ...item,
+      cancellations,
       releasedQuantity: Number(released.quantity.toFixed(3)),
       releasedRollCount: released.rollCount,
       deliveredQuantity: Number(delivered.quantity.toFixed(3)),
       deliveredRollCount: delivered.rollCount,
-      remainingQuantity: Number(Math.max(0, numberValue(item.quantity) - released.quantity - delivered.quantity).toFixed(3)),
-      remainingRollCount: Math.max(0, Math.trunc(numberValue(item.orderedRollCount)) - released.rollCount - delivered.rollCount),
+      cancelledQuantity: Number(cancelled.quantity.toFixed(3)),
+      cancelledRollCount: cancelled.rollCount,
+      remainingQuantity: Number(Math.max(0, numberValue(item.quantity) - released.quantity - delivered.quantity - cancelled.quantity).toFixed(3)),
+      remainingRollCount: Math.max(0, Math.trunc(numberValue(item.orderedRollCount)) - released.rollCount - delivered.rollCount - cancelled.rollCount),
     };
   });
   const groupForms = {};
@@ -7684,14 +7693,14 @@ async function handleOrderBoard(req, res, url, parts) {
       if (targetIndex < 0) return send(res, 404, { error: "Düzenlenecek ürün satırı bulunamadı." });
       const targetItem = waiting.items[targetIndex];
       const summaryItem = summary.items.find((item) => String(item.id) === waitingItemId);
-      const committedQty = Number(((summaryItem?.releasedQuantity || 0) + (summaryItem?.deliveredQuantity || 0)).toFixed(3));
-      const committedRolls = (summaryItem?.releasedRollCount || 0) + (summaryItem?.deliveredRollCount || 0);
+      const committedQty = Number(((summaryItem?.releasedQuantity || 0) + (summaryItem?.deliveredQuantity || 0) + (summaryItem?.cancelledQuantity || 0)).toFixed(3));
+      const committedRolls = (summaryItem?.releasedRollCount || 0) + (summaryItem?.deliveredRollCount || 0) + (summaryItem?.cancelledRollCount || 0);
       const now = new Date().toISOString();
       const actor = req.authUser?.name || "Kullanıcı";
 
       if (action === "remove") {
         if (committedQty > 0.000001 || committedRolls > 0) {
-          return send(res, 409, { error: `${targetItem.productName} ürününün aktif siparişte veya teslim edilmiş miktarı bulunuyor (${committedQty} mt). Tamamen çıkarılamaz; yalnız kalan miktar kadar düşürülebilir.` });
+          return send(res, 409, { error: `${targetItem.productName} ürününün aktif, teslim edilmiş veya iptal geçmişine bağlı miktarı bulunuyor (${committedQty} mt). Ürün satırı tamamen çıkarılamaz.` });
         }
         const groupItems = (waiting.items || []).filter((item) => String(item.sourceGroupId || "invoice") === String(targetItem.sourceGroupId || "invoice"));
         if (groupItems.length <= 1) {
@@ -7705,7 +7714,7 @@ async function handleOrderBoard(req, res, url, parts) {
           return send(res, 400, { error: "Metre veya rulo miktarından en az biri sıfırdan büyük olmalıdır." });
         }
         if (nextQuantity + 0.000001 < committedQty || nextRolls < committedRolls) {
-          return send(res, 409, { error: `${targetItem.productName} için yeni miktar, aktif/teslim edilmiş miktardan (${committedQty} mt · ${committedRolls} rulo) az olamaz.` });
+          return send(res, 409, { error: `${targetItem.productName} için yeni miktar, aktif/teslim edilmiş/iptal edilmiş toplamdan (${committedQty} mt · ${committedRolls} rulo) az olamaz.` });
         }
         targetItem.quantity = Number(nextQuantity.toFixed(3));
         targetItem.orderedRollCount = nextRolls;
@@ -7749,6 +7758,42 @@ async function handleOrderBoard(req, res, url, parts) {
       waiting.updatedBy = actor;
       await writeDb(db);
       return send(res, 200, { data: deliveryWaitingSummary(waiting, db) });
+    }
+
+    if (req.method === "POST" && parts[3] === "items" && parts[4] && parts[5] === "cancel") {
+      const waitingItemId = String(parts[4]);
+      const targetItem = (waiting.items || []).find((item) => String(item.id) === waitingItemId);
+      if (!targetItem) return send(res, 404, { error: "İptal edilecek ürün bakiyesi bulunamadı." });
+      const body = await parseBody(req);
+      const reason = String(body.reason || "").trim().slice(0, 500);
+      if (!reason) return send(res, 400, { error: "Bakiye iptal nedeni zorunludur." });
+      const summaryItem = deliveryWaitingSummary(waiting, db).items.find((item) => String(item.id) === waitingItemId);
+      const quantity = Math.max(0, numberValue(body.quantity));
+      const rollCount = Math.max(0, Math.trunc(numberValue(body.rollCount ?? body.orderedRollCount)));
+      if (!(quantity > 0 || rollCount > 0)) return send(res, 400, { error: "İptal edilecek metre veya rulo miktarını girin." });
+      if (!summaryItem || quantity > summaryItem.remainingQuantity + 0.000001 || rollCount > summaryItem.remainingRollCount) {
+        return send(res, 409, { error: "İptal miktarı kalan ürün bakiyesinden fazla olamaz." });
+      }
+      const now = new Date().toISOString();
+      const actor = req.authUser?.name || "Kullanıcı";
+      const cancellation = {
+        id: randomUUID(), quantity: Number(quantity.toFixed(3)), rollCount, reason,
+        note: String(body.note || "").trim().slice(0, 500), createdAt: now, createdBy: actor,
+        createdByUserId: req.authUser?.id || null,
+      };
+      targetItem.cancellations ??= [];
+      targetItem.cancellations.push(cancellation);
+      waiting.audit ??= [];
+      waiting.audit.push({
+        id: randomUUID(), action: "balanceCancellation", itemId: targetItem.id,
+        productCode: targetItem.productCode, productName: targetItem.productName,
+        quantity: cancellation.quantity, rollCount: cancellation.rollCount,
+        reason, by: actor, userId: req.authUser?.id || null, at: now,
+      });
+      waiting.updatedAt = now;
+      waiting.updatedBy = actor;
+      await writeDb(db);
+      return send(res, 201, { data: deliveryWaitingSummary(waiting, db) });
     }
 
     if (req.method === "POST" && parts[3] === "documents" && parts[4] === "create-form") {
