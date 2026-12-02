@@ -7585,7 +7585,9 @@ async function handleOrderBoard(req, res, url, parts) {
 
   if (parts[1] === "delivery-waiting") {
     const canManageWaiting = workflowRole === "owner" || hasPermission(req.authUser, "orders.create") || hasPermission(req.authUser, "orders.edit") || hasPermission(req.authUser, "order_forms.edit");
-    if (!canManageWaiting) return send(res, 403, { error: "Teslimat bekleyen satışları yönetme yetkiniz yok." });
+    const canViewWaiting = canManageWaiting || hasPermission(req.authUser, "order_forms.view") || hasPermission(req.authUser, "orders.days.view");
+    if (req.method === "GET" && !canViewWaiting) return send(res, 403, { error: "Teslimat bekleyen satışları görüntüleme yetkiniz yok." });
+    if (req.method !== "GET" && !canManageWaiting) return send(res, 403, { error: "Teslimat bekleyen satışları yönetme yetkiniz yok." });
     const canViewAllWaiting = workflowRole === "owner" || hasPermission(req.authUser, "orders.view_all");
     const actorId = String(req.authUser?.id || "");
     const actorName = normalizeSalesRepresentativeName(req.authUser?.name || "");

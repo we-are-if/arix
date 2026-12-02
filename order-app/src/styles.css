@@ -18332,7 +18332,7 @@ button.new-price-quote-choice-card:hover {
 .sales-report-quick button { border: 0; border-radius: 8px; padding: 0 10px; color: var(--primary); background: transparent; font: inherit; font-size: 12px; font-weight: 800; cursor: pointer; }
 .sales-report-quick button:hover { background: var(--surface); }
 
-.sales-report-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.sales-report-kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
 .sales-report-kpis article { min-width: 0; padding: 16px 18px; border: 1px solid var(--line); border-radius: 15px; background: var(--surface); position: relative; overflow: hidden; }
 .sales-report-kpis article::after { content: ""; position: absolute; inset: auto 0 0; height: 3px; background: linear-gradient(90deg, var(--primary), #31d49e); opacity: .7; }
 .sales-report-kpis span { color: var(--muted); display: flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 750; }
@@ -18378,6 +18378,11 @@ button.new-price-quote-choice-card:hover {
 .sales-report-person-detail > button span:nth-child(2) { text-align: right; }
 .sales-report-person-detail > button small { color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .sales-report-person-detail > button svg { width: 17px; color: var(--primary); }
+.sales-report-delivery-row { width: 100%; padding: 9px 10px; border: 1px solid color-mix(in srgb, #16a979 28%, var(--line)); border-radius: 10px; background: color-mix(in srgb, #2fcf9d 6%, var(--surface)); color: var(--text); display: grid; grid-template-columns: 1fr auto 24px; align-items: center; gap: 12px; margin-top: 6px; }
+.sales-report-delivery-row > span { display: grid; gap: 2px; min-width: 0; }
+.sales-report-delivery-row > span:nth-child(2) { text-align: right; }
+.sales-report-delivery-row small { color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.sales-report-delivery-row svg { width: 17px; color: #16a979; }
 .sales-report-empty { min-height: 250px; display: grid; place-items: center; align-content: center; gap: 8px; color: var(--muted); text-align: center; }
 .sales-report-empty svg { width: 42px; height: 42px; color: var(--primary); opacity: .7; }
 .sales-report-empty b { color: var(--text); }
@@ -18415,6 +18420,7 @@ button.new-price-quote-choice-card:hover {
   .sales-report-person-main { grid-template-columns: minmax(0, 1.35fr) minmax(92px, .85fr); }
   .sales-report-person-main > strong:nth-of-type(3) { grid-column: 2; }
   .sales-report-person-detail > button { grid-template-columns: minmax(0, 1fr) auto 18px; padding: 8px; gap: 7px; }
+  .sales-report-delivery-row { grid-template-columns: minmax(0, 1fr) auto 18px; padding: 8px; gap: 7px; }
   .sales-report-person-detail > header span { display: none; }
 }
 
