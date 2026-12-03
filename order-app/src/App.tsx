@@ -19540,6 +19540,7 @@ function ApprovalFormEditor({
 }) {
   const paperRef = useRef<HTMLElement | null>(null);
   const previewPdfStarted = useRef(false);
+  const isOfferPreview = Boolean(previewEndpoint);
   const initial = useMemo<ApprovalForm>(
     () => {
       const normalizedCustomerName = order.customerName.trim().toLocaleLowerCase("tr");
@@ -20008,6 +20009,7 @@ function ApprovalFormEditor({
     };
   }, [canEdit, order.id, previewOnly]);
   useEffect(() => {
+    if (isOfferPreview) return;
     if (form.currency === "TRY") {
       setRatePublicationDate("");
       setForm(current => ({ ...current, exchangeRate: 1, exchangeRateDate: undefined }));
@@ -20032,7 +20034,7 @@ function ApprovalFormEditor({
       setError(cause instanceof Error ? cause.message : "TCMB kuru alınamadı. Kuru güncelle ile tekrar deneyin.");
     });
     return () => { cancelled = true; };
-  }, [form.currency, effectiveRateDate, form.documentType, previewOnly, rateRefresh]);
+  }, [form.currency, effectiveRateDate, form.documentType, previewOnly, isOfferPreview, rateRefresh]);
   const labels =
     language === "az"
       ? {
@@ -22170,7 +22172,14 @@ function ApprovalFormEditor({
                 <div><ApprovalIcon kind="calendar" /><span><small>{form.documentType === "commercial_invoice" || form.documentType === "packing_list" ? "SHIPMENT DATE" : (isProforma ? "ISSUE DATE" : "BELGE TARİHİ")}</small><b>{form.documentType === "commercial_invoice" || form.documentType === "packing_list" ? (form.shipmentDate || form.date) : form.date}</b>{(form.documentType === "commercial_invoice" || form.documentType === "packing_list") && form.date ? <em>Proforma date: {form.date}</em> : null}</span></div>
                 <div><ApprovalIcon kind="representative" /><span><small>{isProforma ? "SALES REPRESENTATIVE" : "SATIŞ TEMSİLCİSİ"}</small><b>{form.salesRepresentative || "-"}</b></span></div>
                 <div><ApprovalIcon kind="source" /><span><small>{isProforma ? "INVOICE NUMBER" : "KAYNAK"}</small><b>{isProforma ? (form.invoiceNumber || "-") : "ERSA DEPO"}</b></span></div>
-                <div className="approval-rates-summary"><ApprovalIcon kind="currency" /><span><small>{isProforma ? "CURRENCY / RATES" : "KURLAR"}</small><b>{approvalRateSummary(form)}</b>{approvalUsedRates(form).some((rate) => rate.date) && <em>{[...new Set(approvalUsedRates(form).map((rate) => rate.date).filter(Boolean))].join(" / ")}</em>}</span></div>
+                <div className="approval-rates-summary">
+                  <ApprovalIcon kind="currency" />
+                  {isOfferPreview ? (
+                    <span><small>{isProforma ? "CURRENCY" : "PARA BİRİMİ"}</small><b>{form.currency}</b></span>
+                  ) : (
+                    <span><small>{isProforma ? "CURRENCY / RATES" : "KURLAR"}</small><b>{approvalRateSummary(form)}</b>{approvalUsedRates(form).some((rate) => rate.date) && <em>{[...new Set(approvalUsedRates(form).map((rate) => rate.date).filter(Boolean))].join(" / ")}</em>}</span>
+                  )}
+                </div>
               </div>
               <div className="approval-company-panel">
                 <strong>{isProforma ? "BUYER INFORMATION" : "MÜŞTERİ BİLGİLERİ"}</strong>
@@ -22266,7 +22275,7 @@ function ApprovalFormEditor({
                         <>
                         <b>{price.primary}</b>
                         {showExternalUnits && <small>{isProforma ? `per ${approvalLineHasPackageContent(line) && approvalLineUsesContentPrice(line) ? exportUnitLabels[approvalLineInnerUnit(line) ?? "PCS"] : exportUnitLabels[exportUnit]}` : `/ ${approvalLineHasPackageContent(line) && approvalLineUsesContentPrice(line) ? domesticUnitLabels[approvalLineInnerUnit(line) ?? "PCS"] : domesticUnitLabels[exportUnit]}`}</small>}
-                        {!isProforma && price.local && <small>{price.local}</small>}
+                        {!isOfferPreview && !isProforma && price.local && <small>{price.local}</small>}
                         </>
                       </td>
                       {hasLineDiscounts && (
@@ -22274,7 +22283,7 @@ function ApprovalFormEditor({
                           {lineDiscountRate > 0 ? (
                             <>
                               <b>-{discountMoney.primary}</b>
-                              {!isProforma && discountMoney.local && <small>{discountMoney.local}</small>}
+                              {!isOfferPreview && !isProforma && discountMoney.local && <small>{discountMoney.local}</small>}
                             </>
                           ) : (
                             <span className="approval-discount-none">-</span>
@@ -22284,7 +22293,7 @@ function ApprovalFormEditor({
                       <td>
                         <>
                         <b>{total.primary}</b>
-                        {!isProforma && total.local && <small>{total.local}</small>}
+                        {!isOfferPreview && !isProforma && total.local && <small>{total.local}</small>}
                         </>
                       </td>
                     </tr>
@@ -22396,7 +22405,7 @@ function ApprovalFormEditor({
                 {isProforma ? "Subtotal" : "Ara toplam"}{" "}
                 <b>
                   <i>{hasMixedCurrencies ? approvalBreakdownMoney(totals.currencyBreakdown, "subtotal") : dualMoney(totals.subtotal, form).primary}</i>
-                  {!hasMixedCurrencies && !isProforma && <small>{dualMoney(totals.subtotal, form).local}</small>}
+                  {!isOfferPreview && !hasMixedCurrencies && !isProforma && <small>{dualMoney(totals.subtotal, form).local}</small>}
                 </b>
               </span>
               {(form.overallDiscountRate || 0) > 0 && (
@@ -22404,7 +22413,7 @@ function ApprovalFormEditor({
                   {isProforma ? "Discount" : "Genel iskonto"} %{Number(Number(form.overallDiscountRate).toFixed(2))}{" "}
                   <b>
                     <i>{hasMixedCurrencies ? approvalBreakdownMoney(totals.currencyBreakdown, "discount", true) : `-${dualMoney(totals.overallDiscount, form).primary}`}</i>
-                    {!hasMixedCurrencies && !isProforma && <small>-{dualMoney(totals.overallDiscount, form).local}</small>}
+                    {!isOfferPreview && !hasMixedCurrencies && !isProforma && <small>-{dualMoney(totals.overallDiscount, form).local}</small>}
                   </b>
                 </span>
               )}
@@ -22412,14 +22421,14 @@ function ApprovalFormEditor({
                 {isProforma ? "Tax" : vatRateLabel}{" "}
                 <b>
                   <i>{hasMixedCurrencies ? approvalBreakdownMoney(totals.currencyBreakdown, "vat") : dualMoney(totals.vat, form).primary}</i>
-                  {!hasMixedCurrencies && !isProforma && <small>{dualMoney(totals.vat, form).local}</small>}
+                  {!isOfferPreview && !hasMixedCurrencies && !isProforma && <small>{dualMoney(totals.vat, form).local}</small>}
                 </b>
               </span>
               <span>
                 {isProforma ? (exportExtraChargeLabel || "Additional charge") : "Ek masraf"}{" "}
                 <b>
                   <i>{dualMoney(form.extraCharge, form).primary}</i>
-                  {!isProforma && <small>{dualMoney(form.extraCharge, form).local}</small>}
+                  {!isOfferPreview && !isProforma && <small>{dualMoney(form.extraCharge, form).local}</small>}
                 </b>
               </span>
               {isCommercialInvoice && totals.freight > 0 && <span>Freight <b><i>{dualMoney(totals.freight, form).primary}</i></b></span>}
@@ -22431,7 +22440,7 @@ function ApprovalFormEditor({
                     : (isProforma ? "Total discount" : "Toplam iskonto")}{" "}
                   <b>
                     <i>-{dualMoney(totals.totalDiscountWithVat, form).primary}</i>
-                    {!isProforma && <small>-{dualMoney(totals.totalDiscountWithVat, form).local}</small>}
+                    {!isOfferPreview && !isProforma && <small>-{dualMoney(totals.totalDiscountWithVat, form).local}</small>}
                   </b>
                 </span>
               )}
@@ -22439,7 +22448,7 @@ function ApprovalFormEditor({
                 {hasMixedCurrencies ? (isProforma ? "Total (TRY equivalent)" : "Genel toplam (TRY karşılığı)") : (isProforma ? "Total" : "Genel toplam")}{" "}
                 <b>
                   <i>{hasMixedCurrencies ? formatMoney(totals.totalTry, "TRY") : dualMoney(totals.total, form).primary}</i>
-                  {!hasMixedCurrencies && !isProforma && <small>{dualMoney(totals.total, form).local}</small>}
+                  {!isOfferPreview && !hasMixedCurrencies && !isProforma && <small>{dualMoney(totals.total, form).local}</small>}
                 </b>
               </strong>
               </div>}
