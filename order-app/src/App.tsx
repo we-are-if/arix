@@ -6891,11 +6891,22 @@ function DailyArchive({
   );
   const availableDays = useMemo(() => dedupedGroups.map(([day]) => day).filter(Boolean), [dedupedGroups]);
   const [selectedArchiveDay, setSelectedArchiveDay] = useState("");
-  const stripCenterDay = selectedArchiveDay || currentDay?.date || new Date().toISOString().slice(0, 10);
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const stripCenterDay = selectedArchiveDay || currentDay?.date || todayIso;
+  const dayCalendarRef = useRef<HTMLDialogElement>(null);
+  const [calendarMonth, setCalendarMonth] = useState(() => stripCenterDay.slice(0, 7));
+  const countsByDay = useMemo(
+    () => new Map(dedupedGroups.map(([day, list]) => [day, list.length])),
+    [dedupedGroups],
+  );
+  const shiftReportMonth = (ym: string, delta: number) => {
+    const [y, m] = ym.split("-").map(Number);
+    const d = new Date(y, m - 1 + delta, 1, 12);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+  };
   const dayStripDates = useMemo(() => {
     const base = new Date(`${stripCenterDay}T12:00:00`);
     if (Number.isNaN(base.getTime())) return [];
-    const countsByDay = new Map(dedupedGroups.map(([day, list]) => [day, list.length]));
     return Array.from({ length: 7 }, (_, idx) => {
       const d = new Date(base);
       d.setDate(base.getDate() + (idx - 3));
@@ -7283,33 +7294,25 @@ function DailyArchive({
         <div className="daily-day-strip">
           {dayStripDates.map((entry) => {
             const active = entry.iso === stripCenterDay;
-            return active ? (
-              <label
-                key={entry.iso}
-                className={`daily-day-card active ${entry.count > 0 ? "has-orders" : ""}`}
-                title="Takvimden tarih seç"
-              >
-                <small>SEÇİLMİŞ GÜN</small>
-                <b>{entry.dayMonth}</b>
-                <span>{entry.count > 0 ? `${entry.count} sipariş` : entry.weekday}</span>
-                <input
-                  type="date"
-                  className="daily-day-card-picker"
-                  value={stripCenterDay}
-                  onChange={(event) => {
-                    if (event.target.value) setSelectedArchiveDay(event.target.value);
-                  }}
-                  aria-label="Rapor günü seç"
-                />
-              </label>
-            ) : (
+            const isToday = entry.iso === todayIso;
+            const opensCalendar = active || isToday;
+            return (
               <button
                 key={entry.iso}
                 type="button"
-                className={`daily-day-card ${entry.count > 0 ? "has-orders" : ""}`}
-                onClick={() => setSelectedArchiveDay(entry.iso)}
+                className={`daily-day-card ${active ? "active" : ""} ${isToday ? "today" : ""} ${entry.count > 0 ? "has-orders" : ""}`}
+                aria-haspopup={opensCalendar ? "dialog" : undefined}
+                title={opensCalendar ? "Takvimi aç" : undefined}
+                onClick={() => {
+                  if (opensCalendar) {
+                    setCalendarMonth(entry.iso.slice(0, 7));
+                    dayCalendarRef.current?.showModal();
+                    return;
+                  }
+                  setSelectedArchiveDay(entry.iso);
+                }}
               >
-                <small>{entry.shortWeekday}</small>
+                <small>{active ? "SEÇİLMİŞ GÜN" : isToday ? "BUGÜN" : entry.shortWeekday}</small>
                 <b>{entry.dayMonth}</b>
                 <span>{entry.count > 0 ? `${entry.count} sipariş` : entry.weekday}</span>
               </button>
@@ -7323,6 +7326,59 @@ function DailyArchive({
           aria-label="Sonraki gün"
         ><ChevronRight aria-hidden="true" /></button>
       </nav>
+      <dialog
+        ref={dayCalendarRef}
+        className="day-calendar"
+        aria-label="Günlük rapor için tarih seçin"
+        onClick={(event) => {
+          if (event.target === dayCalendarRef.current) dayCalendarRef.current?.close();
+        }}
+      >
+        <div className="day-calendar-heading">
+          <button type="button" className="daily-day-nav-button" aria-label="Önceki ay" onClick={() => setCalendarMonth((m) => shiftReportMonth(m, -1))}><ChevronLeft aria-hidden="true" /></button>
+          <strong aria-live="polite">
+            {(() => {
+              const [y, m] = calendarMonth.split("-").map(Number);
+              return new Date(y, m - 1, 1, 12).toLocaleDateString("tr-TR", { month: "long", year: "numeric" });
+            })()}
+          </strong>
+          <button type="button" className="daily-day-nav-button" aria-label="Sonraki ay" onClick={() => setCalendarMonth((m) => shiftReportMonth(m, 1))}><ChevronRight aria-hidden="true" /></button>
+        </div>
+        <div className="day-calendar-grid">
+          {["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"].map((day) => <small key={day}>{day}</small>)}
+          {(() => {
+            const [year, month] = calendarMonth.split("-").map(Number);
+            const offset = (new Date(year, month - 1, 1, 12).getDay() + 6) % 7;
+            const daysInMonth = new Date(year, month, 0, 12).getDate();
+            return Array.from({ length: offset + daysInMonth }, (_, index) => {
+              if (index < offset) return <span key={index} aria-hidden="true" />;
+              const day = index - offset + 1;
+              const date = `${calendarMonth}-${String(day).padStart(2, "0")}`;
+              const hasOrders = (countsByDay.get(date) ?? 0) > 0;
+              return (
+                <button
+                  type="button"
+                  key={date}
+                  className={hasOrders ? "has-orders" : undefined}
+                  aria-label={new Date(`${date}T12:00:00`).toLocaleDateString("tr-TR", { day: "numeric", month: "long", year: "numeric" })}
+                  aria-pressed={date === stripCenterDay}
+                  aria-current={date === todayIso ? "date" : undefined}
+                  onClick={() => {
+                    setSelectedArchiveDay(date);
+                    dayCalendarRef.current?.close();
+                  }}
+                >
+                  {day}
+                </button>
+              );
+            });
+          })()}
+        </div>
+        <div className="day-calendar-actions">
+          <button type="button" className="secondary" onClick={() => { setSelectedArchiveDay(todayIso); dayCalendarRef.current?.close(); }}>Bugün</button>
+          <button type="button" className="secondary" onClick={() => dayCalendarRef.current?.close()}>Kapat</button>
+        </div>
+      </dialog>
       <div className="daily-archive-body">
         <div className={`daily-report-bar ${currentDay?.closed ? "closed" : "open"}`}>
           <div className="daily-report-bar-info">
