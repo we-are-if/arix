@@ -4446,6 +4446,34 @@ textarea {
 .approval-document-switch button { min-width:0; border:0; border-radius:6px; background:transparent; color:#667085; padding:10px 12px; font-size:12px; font-weight:800; cursor:pointer; }
 .approval-document-switch button.active { background:#fff; color:#4938e8; box-shadow:0 1px 4px rgb(16 24 40 / 10%); }
 .approval-document-switch button:focus-visible { outline:2px solid #5546ef; outline-offset:1px; }
+.approval-shipment-buyer-bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; margin:0 0 12px; padding:9px 12px; border:1px solid #d9d6fe; border-radius:8px; background:#f8f7ff; font-size:12px; }
+.approval-shipment-buyer-bar-copy { display:flex; flex-wrap:wrap; align-items:center; gap:8px; min-width:0; color:#344054; }
+.approval-shipment-buyer-bar-copy b { color:#1d2939; }
+.approval-shipment-buyer-pill { display:inline-flex; align-items:center; padding:2px 8px; border-radius:999px; background:#ebe7ff; color:#4938e8; font-style:normal; font-size:11px; font-weight:700; }
+.approval-shipment-buyer-card { display:grid; gap:10px; margin:12px 0; padding:12px; border:1px solid #d9d6fe; border-radius:8px; background:#f8f7ff; }
+.approval-shipment-buyer-card-head { display:flex; flex-wrap:wrap; align-items:flex-start; justify-content:space-between; gap:8px; }
+.approval-shipment-buyer-card-head b { display:block; font-size:13px; color:#1d2939; }
+.approval-shipment-buyer-card-head small { display:block; margin-top:2px; font-size:11.5px; color:#475467; }
+.approval-shipment-buyer-card-actions { display:flex; flex-wrap:wrap; gap:6px; }
+.approval-shipment-buyer-card-controls { display:grid; gap:8px; }
+.approval-shipment-buyer-card-controls > label:first-child { display:grid; gap:4px; font-size:12px; font-weight:700; color:#344054; }
+.theme-dark .approval-shipment-buyer-bar, .theme-dark .approval-shipment-buyer-card { border-color:#3b3663; background:#1c1b2e; }
+.theme-dark .approval-shipment-buyer-bar-copy, .theme-dark .approval-shipment-buyer-card-head b, .theme-dark .approval-shipment-buyer-card-controls > label:first-child { color:#e2e8f0; }
+.theme-dark .approval-shipment-buyer-bar-copy b { color:#fff; }
+.theme-dark .approval-shipment-buyer-card-head small { color:#94a3b8; }
+.theme-dark .approval-shipment-buyer-pill { background:#2e2854; color:#c4b5fd; }
+.approval-bulk-discount-bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; margin:0 0 12px; padding:9px 12px; border:1px solid #dce2eb; border-radius:8px; background:#f8fafc; font-size:12px; }
+.approval-bulk-discount-label { display:flex; flex-wrap:wrap; align-items:center; gap:8px; color:#344054; }
+.approval-bulk-discount-label b { color:#1d2939; }
+.approval-bulk-discount-label small { padding:2px 7px; border-radius:999px; background:#eef2ff; color:#4938e8; font-weight:700; }
+.approval-bulk-discount-controls { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+.approval-bulk-discount-controls input { width:110px; }
+.approval-bulk-discount-controls select { width:auto; min-width:74px; }
+.approval-bulk-discount-unit { font-weight:700; color:#475467; padding:0 4px; }
+.theme-dark .approval-bulk-discount-bar { border-color:#334155; background:#111827; }
+.theme-dark .approval-bulk-discount-label, .theme-dark .approval-bulk-discount-label b { color:#e2e8f0; }
+.theme-dark .approval-bulk-discount-label small { background:#2e2854; color:#c4b5fd; }
+.theme-dark .approval-bulk-discount-unit { color:#94a3b8; }
 .approval-workspace > * { min-width:0; }
 .approval-order-sync-alert { grid-column:1 / -1; display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:11px; border:1px solid #f1c36a; border-radius:8px; background:#fff9eb; padding:11px 12px; color:#6f4a08; }
 .approval-order-sync-icon { display:grid; width:34px; height:34px; place-items:center; border-radius:7px; background:#ffedbd; color:#a56400; }
@@ -4731,6 +4759,14 @@ textarea {
 .approval-paper th:nth-child(4), .approval-paper td:nth-child(4) { width:16%; }
 .approval-paper th:nth-child(5), .approval-paper td:nth-child(5) { width:17%; }
 .approval-paper th:nth-child(6), .approval-paper td:nth-child(6) { width:18%; }
+.approval-paper table.has-discount-col th:nth-child(2), .approval-paper table.has-discount-col td:nth-child(2) { width:30%; }
+.approval-paper table.has-discount-col th:nth-child(3), .approval-paper table.has-discount-col td:nth-child(3) { width:7%; }
+.approval-paper table.has-discount-col th:nth-child(4), .approval-paper table.has-discount-col td:nth-child(4) { width:14%; }
+.approval-paper table.has-discount-col th:nth-child(5), .approval-paper table.has-discount-col td:nth-child(5) { width:14%; }
+.approval-paper table.has-discount-col th:nth-child(6), .approval-paper table.has-discount-col td:nth-child(6) { width:14%; text-align:right; color:#b42345; }
+.approval-paper table.has-discount-col th:nth-child(7), .approval-paper table.has-discount-col td:nth-child(7) { width:16%; text-align:right; }
+.approval-paper table.has-discount-col thead th:nth-child(6) { color:#1e2c43; }
+.approval-discount-none { color:#98a2b3; }
 .approval-paper thead { background:#f2f6fa; }
 .approval-paper thead th { color:#1e2c43; font-weight:800; }
 .approval-paper td small { display:block; color:#7b8496; }

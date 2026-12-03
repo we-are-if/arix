@@ -8996,12 +8996,67 @@ async function handleOrderBoard(req, res, url, parts) {
     const revisionId = String(parts[4]);
     const revisions = approvalFormRevisionList(order.approvalForm);
     const revision = revisions.find((item) => String(item.id) === revisionId);
-    if (!revision) return notFound(res);
-    order.approvalForm.revisions = revisions.filter((item) => String(item.id) !== revisionId);
+    const syntheticCurrentMatch = !revision && revisionId.match(/^current-(domestic|proforma|commercial_invoice|packing_list)-(.+)$/);
+    if (!revision && !syntheticCurrentMatch) return notFound(res);
+    const docType = revision ? String(revision.documentType || "domestic") : syntheticCurrentMatch[1];
+    const currentDoc = (order.approvalForm.documentType || "domestic") === docType
+      ? order.approvalForm
+      : order.approvalForm.exportDocuments?.[docType];
+    const currentCreatedAt = currentDoc
+      ? (currentDoc.updatedAt || currentDoc.approvedAt || currentDoc.rejectedAt || currentDoc.preparedAt || currentDoc.date)
+      : "";
+    const isDeletingCurrent = Boolean(syntheticCurrentMatch) || Boolean(
+      currentDoc
+      && revision
+      && revision.status === currentDoc.status
+      && revision.createdAt === currentCreatedAt,
+    );
+    const remainingRevisions = revision
+      ? revisions.filter((item) => String(item.id) !== revisionId)
+      : revisions;
+    if (isDeletingCurrent) {
+      const previousRevision = [...remainingRevisions]
+        .reverse()
+        .find((item) => String(item.documentType || "domestic") === docType && !item.sourceOrderId && item.form);
+      if (!previousRevision?.form) {
+        return send(res, 409, { error: "Geri yüklenecek önceki bir sürüm bulunamadığı için güncel sürüm silinemez." });
+      }
+      const restoredDoc = structuredClone(previousRevision.form);
+      delete restoredDoc.revisions;
+      delete restoredDoc.exportDocuments;
+      if (docType === "domestic" && !order.approvalForm.exportDocuments) {
+        order.approvalForm = { ...restoredDoc, revisions: remainingRevisions };
+      } else {
+        const nextExportDocs = order.approvalForm.exportDocuments && typeof order.approvalForm.exportDocuments === "object"
+          ? { ...order.approvalForm.exportDocuments }
+          : {};
+        if (docType !== "domestic") nextExportDocs[docType] = restoredDoc;
+        if ((order.approvalForm.documentType || "domestic") === docType) {
+          order.approvalForm = {
+            ...restoredDoc,
+            ...(Object.keys(nextExportDocs).length ? { exportDocuments: nextExportDocs } : {}),
+            revisions: remainingRevisions,
+          };
+        } else {
+          order.approvalForm.exportDocuments = nextExportDocs;
+          order.approvalForm.revisions = remainingRevisions;
+        }
+      }
+    } else {
+      order.approvalForm.revisions = remainingRevisions;
+    }
     const now = new Date().toISOString();
     const actor = req.authUser?.name || "AriX";
     order.audit ??= [];
-    order.audit.push({ id: randomUUID(), action: "approvalFormRevisionDeleted", oldValue: `${revision.documentType}: ${revision.form?.number || "-"}`, by: actor, userId: req.authUser?.id, at: now });
+    order.audit.push({
+      id: randomUUID(),
+      action: "approvalFormRevisionDeleted",
+      oldValue: `${docType}: ${revision?.form?.number || currentDoc?.number || "-"}`,
+      ...(isDeletingCurrent ? { newValue: "Önceki sürüm geri yüklendi" } : {}),
+      by: actor,
+      userId: req.authUser?.id,
+      at: now,
+    });
     order.updatedAt = now;
     await writeDb(db);
     return send(res, 200, { data: orderWithPresence(order, req.authUser) });
@@ -9358,6 +9413,32 @@ async function handleOrderBoard(req, res, url, parts) {
       const { exportDocuments: _ignoredExportDocuments, ...documentSnapshot } = nextForm;
       delete documentSnapshot.revisions;
       approvalDocuments[documentType] = documentSnapshot;
+      if ((documentType === "commercial_invoice" || documentType === "packing_list") && body.syncShipmentBuyer === true) {
+        const siblingType = documentType === "commercial_invoice" ? "packing_list" : "commercial_invoice";
+        const siblingDoc = approvalDocuments[siblingType];
+        if (siblingDoc && typeof siblingDoc === "object") {
+          const buyerChanged =
+            String(siblingDoc.customerName || "") !== nextForm.customerName
+            || String(siblingDoc.customerContact || "") !== nextForm.customerContact
+            || String(siblingDoc.customerAddress || "") !== nextForm.customerAddress
+            || String(siblingDoc.customerPhone || "") !== nextForm.customerPhone
+            || String(siblingDoc.customerEmail || "") !== nextForm.customerEmail
+            || String(siblingDoc.customerTaxOffice || "") !== nextForm.customerTaxOffice
+            || String(siblingDoc.customerTaxNumber || "") !== nextForm.customerTaxNumber;
+          approvalDocuments[siblingType] = {
+            ...siblingDoc,
+            customerName: nextForm.customerName,
+            customerContact: nextForm.customerContact,
+            customerAddress: nextForm.customerAddress,
+            customerPhone: nextForm.customerPhone,
+            customerEmail: nextForm.customerEmail,
+            customerTaxOffice: nextForm.customerTaxOffice,
+            customerTaxNumber: nextForm.customerTaxNumber,
+            ...(buyerChanged ? { updatedAt: now, updatedBy: actor } : {}),
+          };
+          if (buyerChanged) delete approvalDocuments[siblingType].archive;
+        }
+      }
       order.approvalForm = { ...nextForm, exportDocuments: approvalDocuments };
     } else {
       order.approvalForm = nextForm;
@@ -9440,14 +9521,16 @@ async function handleOrderBoard(req, res, url, parts) {
     if (!mayArchive) return send(res, 403, { error: "Sifariş təsdiq formasını arxivləmək üçün icazəniz yoxdur." });
 
     const archivedCustomerName = String(order.approvalForm.customerName || order.customerName).trim();
-    const customer = findOrderCustomerByName(db.orderCustomers, archivedCustomerName);
     const isExport = isExportApprovalDocument(order.approvalForm);
+    const customer = isExport
+      ? (findOrderCustomerByName(db.orderCustomers, order.customerName) || findOrderCustomerByName(db.orderCustomers, archivedCustomerName))
+      : findOrderCustomerByName(db.orderCustomers, archivedCustomerName);
     const salesRepresentative = order.isTest
       ? "TEST"
       : (salesRepresentativeArchiveFolder(customer?.salesRepresentative || order.approvalForm?.salesRepresentative) || "GENEL");
     const customerFolderName = order.isTest
       ? safeWindowsPathSegment(archivedCustomerName)
-      : safeWindowsPathSegment(isExport ? exportCustomerFolder(customer?.name || archivedCustomerName) : (customer?.folderName || customer?.name || archivedCustomerName));
+      : safeWindowsPathSegment(isExport ? exportCustomerFolder(customer?.name || order.customerName || archivedCustomerName) : (customer?.folderName || customer?.name || archivedCustomerName));
     if ((!isExport && !salesRepresentative) || !customerFolderName) return send(res, 409, { error: "Müşterinin arşiv klasörü bilgileri tamamlanmalıdır." });
 
     const body = await parseBody(req, 8_000_000);

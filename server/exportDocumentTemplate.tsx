@@ -80,13 +80,21 @@ function approvalTotals(form: ApprovalForm) {
     const net = gross * (1 - line.discountRate / 100);
     const discountedNet = net * (1 - overallDiscountRate / 100);
     const vat = form.vatIncluded ? 0 : discountedNet * (line.vatRate / 100);
+    const lineDiscountBase = gross - net;
+    const lineOverallDiscountBase = net * (overallDiscountRate / 100);
+    const lineTotalDiscountWithVat = form.vatIncluded
+      ? (lineDiscountBase + lineOverallDiscountBase)
+      : (lineDiscountBase + lineOverallDiscountBase) * (1 + line.vatRate / 100);
     const currency = approvalLineCurrency(line, form);
     const exchangeRate = approvalLineExchangeRate(line, form);
     const formRate = form.currency === "TRY" ? 1 : Number(form.exchangeRate) || 0;
     const conversionFactor = formRate > 0 ? exchangeRate / formRate : 0;
-    return { net: net * conversionFactor, vat: vat * conversionFactor, total: (net + vat) * conversionFactor, sourceNet: net, sourceVat: vat, sourceTotal: net + vat, currency, exchangeRate };
+    return { net: net * conversionFactor, lineDiscount: lineDiscountBase * conversionFactor, totalDiscountWithVat: lineTotalDiscountWithVat * conversionFactor, vat: vat * conversionFactor, total: (net + vat) * conversionFactor, sourceNet: net, sourceVat: vat, sourceTotal: net + vat, currency, exchangeRate };
   });
   const subtotal = lines.reduce((sum, line) => sum + line.net, 0);
+  const lineDiscountTotal = lines.reduce((sum, line) => sum + line.lineDiscount, 0);
+  const totalDiscountWithVat = lines.reduce((sum, line) => sum + line.totalDiscountWithVat, 0);
+  const grossSubtotal = subtotal + lineDiscountTotal;
   const overallDiscount = subtotal * (overallDiscountRate / 100);
   const vat = lines.reduce((sum, line) => sum + line.vat, 0);
   const freight = form.documentType === "commercial_invoice" ? Number(form.freightAmount) || 0 : 0;
@@ -112,6 +120,9 @@ function approvalTotals(form: ApprovalForm) {
   return {
     lines,
     subtotal,
+    lineDiscountTotal,
+    totalDiscountWithVat,
+    grossSubtotal,
     overallDiscount,
     vat,
     freight,
@@ -391,7 +402,10 @@ export function exportHtml(order, saved, printSettings, products=[]) {
                 </div>
               </div>
             </header>
-            <table>
+            {(() => {
+              const hasLineDiscounts = !isPackingList && form.lines.some((line) => Number(line.discountRate) > 0);
+              return (
+            <table className={hasLineDiscounts ? "has-discount-col" : undefined}>
               <thead>
                 <tr>
                   <th>#</th>
@@ -399,6 +413,7 @@ export function exportHtml(order, saved, printSettings, products=[]) {
                   <th>{isPackingList || hasNestedExportPackages ? "Packages" : isProforma ? "Rolls" : "Rulo"}</th>
                   <th>{isProforma ? (hasNestedExportPackages ? "Contents / Unit" : "Quantity / Unit") : "Miktar"}</th>
                   <th>{isPackingList ? "Net Weight" : isProforma ? "Unit Price" : "m² Fiyatı"}</th>
+                  {hasLineDiscounts && <th>{isProforma ? "Discount" : "İskonto"}</th>}
                   <th>{isPackingList ? "Gross Weight" : isProforma ? "Amount" : "Toplam"}</th>
                 </tr>
               </thead>
@@ -437,6 +452,9 @@ export function exportHtml(order, saved, printSettings, products=[]) {
                   const lineCurrency = approvalLineCurrency(line, form);
                   const lineExchangeRate = approvalLineExchangeRate(line, form);
                   const price = dualMoney(line.unitPrice, form, lineCurrency, lineExchangeRate);
+                  const lineDiscountRate = Math.min(100, Math.max(0, Number(line.discountRate) || 0));
+                  const lineDiscountAmount = approvalLineBillableQuantity(line) * (Number(line.unitPrice) || 0) * (lineDiscountRate / 100);
+                  const discountMoney = dualMoney(lineDiscountAmount, form, lineCurrency, lineExchangeRate);
                   const total = dualMoney(totals.lines[index].sourceNet, form, lineCurrency, lineExchangeRate);
                   return (
                     <tr key={index}>
@@ -463,6 +481,18 @@ export function exportHtml(order, saved, printSettings, products=[]) {
                         {!isProforma && price.local && <small>{price.local}</small>}
                         </>
                       </td>
+                      {hasLineDiscounts && (
+                        <td>
+                          {lineDiscountRate > 0 ? (
+                            <>
+                              <b>-{discountMoney.primary}</b>
+                              {!isProforma && discountMoney.local && <small>{discountMoney.local}</small>}
+                            </>
+                          ) : (
+                            <span className="approval-discount-none">-</span>
+                          )}
+                        </td>
+                      )}
                       <td>
                         <>
                         <b>{total.primary}</b>
@@ -479,6 +509,8 @@ export function exportHtml(order, saved, printSettings, products=[]) {
                 </tr>}
               </tbody>
             </table>
+              );
+            })()}
             {isMultiPage && (
               <footer className="approval-page-footer approval-page-1-footer">
                 <span>Powered by <AriXLogo /> <b>AriX</b> {isProforma ? "Order system" : "Sipariş sistemi"}</span>
@@ -576,7 +608,7 @@ export function exportHtml(order, saved, printSettings, products=[]) {
               </span>
               {(form.overallDiscountRate || 0) > 0 && (
                 <span className="approval-discount-total">
-                  {isProforma ? "Discount" : "Genel iskonto"} %{form.overallDiscountRate}{" "}
+                  {isProforma ? "Discount" : "Genel iskonto"} %{Number(Number(form.overallDiscountRate).toFixed(2))}{" "}
                   <b>
                     <i>{hasMixedCurrencies ? approvalBreakdownMoney(totals.currencyBreakdown, "discount", true) : `-${dualMoney(totals.overallDiscount, form).primary}`}</i>
                     {!hasMixedCurrencies && !isProforma && <small>-{dualMoney(totals.overallDiscount, form).local}</small>}
@@ -599,6 +631,17 @@ export function exportHtml(order, saved, printSettings, products=[]) {
               </span>
               {isCommercialInvoice && totals.freight > 0 && <span>Freight <b><i>{dualMoney(totals.freight, form).primary}</i></b></span>}
               {isCommercialInvoice && totals.insurance > 0 && <span>Insurance <b><i>{dualMoney(totals.insurance, form).primary}</i></b></span>}
+              {!hasMixedCurrencies && (totals.lineDiscountTotal > 0 || totals.overallDiscount > 0) && (
+                <span className="approval-discount-total">
+                  {!form.vatIncluded && totals.vat > 0
+                    ? (isProforma ? "Total discount (incl. tax)" : "Toplam iskonto (KDV dâhil)")
+                    : (isProforma ? "Total discount" : "Toplam iskonto")}{" "}
+                  <b>
+                    <i>-{dualMoney(totals.totalDiscountWithVat, form).primary}</i>
+                    {!isProforma && <small>-{dualMoney(totals.totalDiscountWithVat, form).local}</small>}
+                  </b>
+                </span>
+              )}
               <strong>
                 {hasMixedCurrencies ? (isProforma ? "Total (TRY equivalent)" : "Genel toplam (TRY karşılığı)") : (isProforma ? "Total" : "Genel toplam")}{" "}
                 <b>

@@ -2009,12 +2009,21 @@ function approvalTotals(form: ApprovalForm) {
     const net = gross * (1 - line.discountRate / 100);
     const discountedNet = net * (1 - overallDiscountRate / 100);
     const vat = form.vatIncluded ? 0 : discountedNet * (line.vatRate / 100);
+    const preDiscountVat = form.vatIncluded ? 0 : net * (line.vatRate / 100);
+    const lineDiscountBase = (gross - net);
+    const lineOverallDiscountBase = net * (overallDiscountRate / 100);
+    const lineTotalDiscountWithVat = form.vatIncluded
+      ? (lineDiscountBase + lineOverallDiscountBase)
+      : (lineDiscountBase + lineOverallDiscountBase) * (1 + line.vatRate / 100);
     const currency = approvalLineCurrency(line, form);
     const exchangeRate = approvalLineExchangeRate(line, form);
     const formRate = form.currency === "TRY" ? 1 : Number(form.exchangeRate) || 0;
     const conversionFactor = formRate > 0 ? exchangeRate / formRate : 0;
     return {
       net: net * conversionFactor,
+      lineDiscount: lineDiscountBase * conversionFactor,
+      totalDiscountWithVat: lineTotalDiscountWithVat * conversionFactor,
+      preDiscountTotal: (net + preDiscountVat) * conversionFactor,
       vat: vat * conversionFactor,
       total: (net + vat) * conversionFactor,
       sourceNet: net,
@@ -2025,6 +2034,10 @@ function approvalTotals(form: ApprovalForm) {
     };
   });
   const subtotal = lines.reduce((sum, line) => sum + line.net, 0);
+  const lineDiscountTotal = lines.reduce((sum, line) => sum + line.lineDiscount, 0);
+  const totalDiscountWithVat = lines.reduce((sum, line) => sum + line.totalDiscountWithVat, 0);
+  const grossSubtotal = subtotal + lineDiscountTotal;
+  const baseTotalWithVat = lines.reduce((sum, line) => sum + line.preDiscountTotal, 0);
   const overallDiscount = subtotal * (overallDiscountRate / 100);
   const vat = lines.reduce((sum, line) => sum + line.vat, 0);
   const freight = form.documentType === "commercial_invoice" ? Number(form.freightAmount) || 0 : 0;
@@ -2050,6 +2063,10 @@ function approvalTotals(form: ApprovalForm) {
   return {
     lines,
     subtotal,
+    lineDiscountTotal,
+    totalDiscountWithVat,
+    grossSubtotal,
+    baseTotalWithVat,
     overallDiscount,
     vat,
     freight,
@@ -8954,10 +8971,14 @@ function ApprovalFormsPage({
     };
     return { id: `offer-${offer.id}`, number: offer.number, customerName: offer.customerName, note: offer.note, status: "new", isExport: offer.documentType === "export", items, createdBy: offer.createdBy, createdAt, updatedAt: offer.updatedAt, approvalForm: form };
   };
-  const deleteRevision = async (order: Order, revision: ApprovalFormVersionEntry) => {
-    if (revision.isCurrent || revision.isMissing || !canDeleteRevisions) return;
+  const deleteRevision = async (order: Order, revision: ApprovalFormVersionEntry, hasPreviousSameType = false) => {
+    if (revision.isMissing || !canDeleteRevisions) return;
+    if (revision.isCurrent && !hasPreviousSameType) return;
     const number = approvalFormRevisionNumber(revision);
-    if (!window.confirm(`${number} eski sürümü kalıcı olarak silinsin mi? Bu işlem geri alınamaz.`)) return;
+    const confirmMessage = revision.isCurrent
+      ? `${number} güncel sürümü silinsin mi? Önceki sürüm tekrar güncel form olarak geri yüklenecek.`
+      : `${number} eski sürümü kalıcı olarak silinsin mi? Bu işlem geri alınamaz.`;
+    if (!window.confirm(confirmMessage)) return;
     setRevisionDeleteBusyId(revision.id);
     try {
       const response = await api<{ data: Order }>(`/api/orders/${order.id}/approval-form/revisions/${revision.id}`, { method: "DELETE" });
@@ -9267,14 +9288,17 @@ function ApprovalFormsPage({
                 <span><b>{documentNumber}</b><small>{revision.isBackup || revision.reason === "Yedek Proforma" ? "Yedek Proforma" : revision.reason?.startsWith("Teklif formu") ? revision.reason : revision.sourceOrderId ? `Birleştirme öncesi · ${revision.sourceOrderNumber}` : `${documentName}${revision.isCurrent ? " · Güncel" : " · Geçmiş sürüm"}`} · {new Date(revision.createdAt).toLocaleString("tr-TR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" })}</small></span>
                 <em className={revision.isMissing ? "missing" : revision.status}>{revision.isMissing ? "Hazırlanmadı" : (revision.isBackup || revision.reason === "Yedek Proforma") ? "Yedek" : revision.status === "approved" ? (revision.isCurrent ? "Onaylı" : "Eski onay") : revision.status === "rejected" ? "Ret" : "Bekliyor"}</em>
               </button>
-              {canDeleteRevisions && !revision.isCurrent && !revision.isMissing && !revision.sourceOrderId && <button
-                type="button"
-                className="approval-version-delete"
-                disabled={revisionDeleteBusyId === revision.id}
-                title="Eski sürümü sil"
-                aria-label={`${documentNumber} eski sürümünü sil`}
-                onClick={() => void deleteRevision(openVersionOrder, revision)}
-              ><Trash2 aria-hidden="true" /></button>}
+              {(() => {
+                const hasPreviousSameType = openVersionEntries.some((other) => other.id !== revision.id && other.documentType === revision.documentType && !other.isMissing && !other.sourceOrderId);
+                return canDeleteRevisions && !revision.isMissing && !revision.sourceOrderId && (!revision.isCurrent || hasPreviousSameType) ? <button
+                  type="button"
+                  className="approval-version-delete"
+                  disabled={revisionDeleteBusyId === revision.id}
+                  title={revision.isCurrent ? "Güncel sürümü sil ve önceki sürüme dön" : "Eski sürümü sil"}
+                  aria-label={`${documentNumber} sürümünü sil`}
+                  onClick={() => void deleteRevision(openVersionOrder, revision, hasPreviousSameType)}
+                ><Trash2 aria-hidden="true" /></button> : null;
+              })()}
             </div>;
           })}
         </div>
@@ -19661,6 +19685,9 @@ function ApprovalFormEditor({
   const [archiveActionNotice, setArchiveActionNotice] = useState("");
   const [detailPageBreak, setDetailPageBreak] = useState(false);
   const [editorTab, setEditorTab] = useState<"products" | "info" | "terms" | "preview">("products");
+  const [syncShipmentBuyer, setSyncShipmentBuyer] = useState(true);
+  const [bulkLineDiscountAmount, setBulkLineDiscountAmount] = useState("");
+  const [bulkLineDiscountCurrency, setBulkLineDiscountCurrency] = useState<"FORM" | "TRY">("FORM");
   const [palletMoveTargets, setPalletMoveTargets] = useState<Record<string, number>>({});
   const [palletMoveCounts, setPalletMoveCounts] = useState<Record<string, number>>({});
   const [palletMoveQuantities, setPalletMoveQuantities] = useState<Record<string, number>>({});
@@ -19871,7 +19898,7 @@ function ApprovalFormEditor({
     }});
     const target = form.exportDocuments?.[documentType];
     setArchivePath(target?.archive?.windowsPath ?? target?.archive?.path ?? "");
-    setEditing(false);
+    setEditing(canEdit && (!target || target.status !== "approved"));
   };
   const selectedCustomer = useMemo(() => {
     const name = order.customerName.trim().toLocaleLowerCase("tr");
@@ -20304,6 +20331,7 @@ function ApprovalFormEditor({
         body: JSON.stringify({
           ...persistedForm,
           ...(form.documentType !== "domestic" ? { expectedUpdatedAt: form.updatedAt } : {}),
+          ...((form.documentType === "commercial_invoice" || form.documentType === "packing_list") ? { syncShipmentBuyer } : {}),
           status,
           submitForApproval,
           ...(status === "approved" && isProxyApproval ? { approvalNote: submittedApprovalNote?.trim() } : {}),
@@ -20680,6 +20708,28 @@ function ApprovalFormEditor({
           <button type="button" className={form.documentType === "packing_list" ? "active" : ""} onClick={() => switchExportDocument("packing_list")}>Packing List</button>
         </nav>
       )}
+      {isProforma && (isCommercialInvoice || isPackingList) && !previewOnly && (
+        <div className="approval-shipment-buyer-bar">
+          <div className="approval-shipment-buyer-bar-copy">
+            <span>Belgedeki Alıcı ({exportDocumentTitle}): <b>{form.customerName || order.customerName}</b></span>
+            {(form.customerName || order.customerName).trim().toLocaleLowerCase("tr") !== order.customerName.trim().toLocaleLowerCase("tr") && (
+              <em className="approval-shipment-buyer-pill">Taşıyıcı / Farklı Alıcı · Proforma: {order.customerName}</em>
+            )}
+          </div>
+          {canEdit && (
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => {
+                setEditing(true);
+                setEditorTab("info");
+              }}
+            >
+              Alıcı / Taşıyıcı Değiştir
+            </button>
+          )}
+        </div>
+      )}
       {!previewOnly && (
         <nav className="approval-editor-tabs" role="tablist" aria-label="Form bölümleri">
           <button type="button" role="tab" aria-selected={editorTab === "products"} className={editorTab === "products" ? "active" : ""} onClick={() => setEditorTab("products")}>
@@ -20889,6 +20939,95 @@ function ApprovalFormEditor({
               <label className="wide-field"><span>Exporter Declaration</span><textarea rows={2} value={form.exporterDeclaration ?? ""} onChange={(event) => setForm({ ...form, exporterDeclaration: event.target.value })} /></label>
             </div>
           </section>}
+          {(isCommercialInvoice || isPackingList) && (() => {
+            const siblingType = isCommercialInvoice ? "packing_list" : "commercial_invoice";
+            const siblingLabel = isCommercialInvoice ? "Packing List" : "Commercial Invoice";
+            const siblingDoc = form.exportDocuments?.[siblingType];
+            const siblingBuyerName = siblingDoc?.customerName?.trim();
+            const isOverridden = (form.customerName || order.customerName).trim().toLocaleLowerCase("tr") !== order.customerName.trim().toLocaleLowerCase("tr");
+            const applyCustomerRecord = (picked: Customer) => {
+              setForm((current) => ({
+                ...current,
+                customerName: picked.name,
+                customerContact: picked.contact ?? "",
+                customerAddress: picked.address ?? "",
+                customerPhone: picked.phone ?? "",
+                customerEmail: picked.email ?? "",
+                customerTaxOffice: "",
+                customerTaxNumber: "",
+              }));
+            };
+            return (
+              <section className="approval-shipment-buyer-card">
+                <div className="approval-shipment-buyer-card-head">
+                  <div>
+                    <b>Alıcı / Taşıyıcı Firma ({exportDocumentTitle})</b>
+                    <small>Proforma’daki müşteri ({order.customerName}) korunur; bu belgede farklı alıcı veya taşıyıcı firma yazabilirsiniz.</small>
+                  </div>
+                  <div className="approval-shipment-buyer-card-actions">
+                    {siblingBuyerName && siblingBuyerName.toLocaleLowerCase("tr") !== (form.customerName || "").trim().toLocaleLowerCase("tr") && (
+                      <button
+                        type="button"
+                        className="secondary"
+                        onClick={() => setForm((current) => ({
+                          ...current,
+                          customerName: siblingDoc?.customerName ?? current.customerName,
+                          customerContact: siblingDoc?.customerContact ?? "",
+                          customerAddress: siblingDoc?.customerAddress ?? "",
+                          customerPhone: siblingDoc?.customerPhone ?? "",
+                          customerEmail: siblingDoc?.customerEmail ?? "",
+                          customerTaxOffice: siblingDoc?.customerTaxOffice ?? "",
+                          customerTaxNumber: siblingDoc?.customerTaxNumber ?? "",
+                        }))}
+                      >
+                        {siblingLabel} Alıcısını Kopyala ({siblingBuyerName})
+                      </button>
+                    )}
+                    {isOverridden && (
+                      <button
+                        type="button"
+                        className="secondary"
+                        onClick={() => {
+                          if (selectedCustomer) {
+                            applyCustomerRecord(selectedCustomer);
+                          } else {
+                            setForm((current) => ({ ...current, customerName: order.customerName }));
+                          }
+                        }}
+                      >
+                        Sipariş Müşterisine Dön ({order.customerName})
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="approval-shipment-buyer-card-controls">
+                  <label>
+                    <span>Kayıtlı firmalardan seç (isteğe bağlı)</span>
+                    <select
+                      value=""
+                      onChange={(event) => {
+                        const chosen = customers.find((c) => c.id === event.target.value);
+                        if (chosen) applyCustomerRecord(chosen);
+                      }}
+                    >
+                      <option value="">Kayıtlı firma seçin veya aşağıya elle yazın...</option>
+                      {customers.map((c) => (
+                        <option key={c.id} value={c.id}>{c.name}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="approval-toggle">
+                    <input
+                      type="checkbox"
+                      checked={syncShipmentBuyer}
+                      onChange={(event) => setSyncShipmentBuyer(event.target.checked)}
+                    />
+                    <span>Commercial Invoice ve Packing List’te aynı alıcıyı kullan (Proforma {order.customerName} kalır)</span>
+                  </label>
+                </div>
+              </section>
+            );
+          })()}
           <div className="approval-customer-fields">
             <label>
               {isProforma ? "Customer / company name" : "Müşteri / firma adı"}
@@ -21294,6 +21433,91 @@ function ApprovalFormEditor({
               </div>
             )}
           </div>
+          {!isPackingList && (() => {
+            const parsedBulk = Math.max(0, Number(bulkLineDiscountAmount) || 0);
+            const useTryConversion = !isProforma && form.currency !== "TRY" && bulkLineDiscountCurrency === "TRY";
+            const formRate = form.currency === "TRY" ? 1 : Number(form.exchangeRate) || 0;
+            const bulkInForm = useTryConversion ? (formRate > 0 ? parsedBulk / formRate : 0) : parsedBulk;
+            const totalGross = totals.grossSubtotal;
+            const totalGrossWithVat = form.lines.reduce((sum, line) => {
+              const qty = approvalLineBillableQuantity(line);
+              const gross = qty * (Number(line.unitPrice) || 0);
+              const lineRate = approvalLineExchangeRate(line, form);
+              const factor = formRate > 0 ? lineRate / formRate : 0;
+              const vatMul = form.vatIncluded ? 1 : 1 + Math.max(0, Number(line.vatRate) || 0) / 100;
+              return sum + gross * vatMul * factor;
+            }, 0);
+            const denominator = totalGrossWithVat > 0 ? totalGrossWithVat : totalGross;
+            const previewRate = denominator > 0 ? Math.min(100, Math.max(0, (bulkInForm / denominator) * 100)) : 0;
+            const previewPreVat = totalGross * (previewRate / 100);
+            return (
+              <div className="approval-bulk-discount-bar">
+                <span className="approval-bulk-discount-label">
+                  <b>{isProforma ? "Split total discount across products" : "Toplam İskonto (KDV dâhil · Ürünlere Böl)"}</b>
+                  {parsedBulk > 0 && denominator > 0 && (
+                    <small>
+                      {useTryConversion ? `≈ ${formatMoney(bulkInForm, form.currency)} · ` : ""}
+                      {!form.vatIncluded && totalGrossWithVat > totalGross + 0.001
+                        ? `KDV hariç ${formatMoney(previewPreVat, form.currency)} · `
+                        : ""}
+                      %{previewRate.toLocaleString("tr-TR", { maximumFractionDigits: 2 })}
+                    </small>
+                  )}
+                </span>
+                <div className="approval-bulk-discount-controls">
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    placeholder="0.00"
+                    value={bulkLineDiscountAmount}
+                    onChange={(event) => setBulkLineDiscountAmount(event.target.value)}
+                  />
+                  {!isProforma && form.currency !== "TRY" ? (
+                    <select
+                      aria-label="Toplam iskonto para birimi"
+                      value={bulkLineDiscountCurrency}
+                      onChange={(event) => setBulkLineDiscountCurrency(event.target.value === "TRY" ? "TRY" : "FORM")}
+                    >
+                      <option value="FORM">{form.currency}</option>
+                      <option value="TRY">TRY</option>
+                    </select>
+                  ) : (
+                    <span className="approval-bulk-discount-unit">{form.currency}</span>
+                  )}
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={parsedBulk <= 0 || denominator <= 0 || (useTryConversion && formRate <= 0)}
+                    onClick={() => {
+                      const nextRate = Number(previewRate.toFixed(8));
+                      setForm((current) => ({
+                        ...current,
+                        lines: current.lines.map((line) => ({ ...line, discountRate: nextRate })),
+                      }));
+                    }}
+                  >
+                    {isProforma ? "Apply to lines" : "Ürünlere Böl"}
+                  </button>
+                  {totals.lineDiscountTotal > 0 && (
+                    <button
+                      type="button"
+                      className="secondary"
+                      onClick={() => {
+                        setBulkLineDiscountAmount("");
+                        setForm((current) => ({
+                          ...current,
+                          lines: current.lines.map((line) => ({ ...line, discountRate: 0 })),
+                        }));
+                      }}
+                    >
+                      {isProforma ? "Clear" : "Sıfırla"}
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
           <div className="approval-lines">
             {form.lines.map((line, index) => {
               const width = Number(line.width) || 1.42;
@@ -21545,8 +21769,32 @@ function ApprovalFormEditor({
                             min="0"
                             max="100"
                             step="0.01"
-                            value={line.discountRate}
-                            onChange={(event) => updateLine(index, { discountRate: Number(event.target.value) })}
+                            value={line.discountRate ? Number(Number(line.discountRate).toFixed(4)) : 0}
+                            onChange={(event) => updateLine(index, { discountRate: Math.min(100, Math.max(0, Number(event.target.value) || 0)) })}
+                          />
+                        </label>
+
+                        <label className="approval-input-box">
+                          <span className="approval-box-label">{isProforma ? `Discount (${lineCurrency})` : `İskonto (${lineCurrency})`}</span>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            placeholder="0.00"
+                            disabled={approvalLineBillableQuantity(line) <= 0 || Number(line.unitPrice) <= 0}
+                            value={(() => {
+                              const gross = approvalLineBillableQuantity(line) * (Number(line.unitPrice) || 0);
+                              const amt = gross * (Math.min(100, Math.max(0, Number(line.discountRate) || 0)) / 100);
+                              return amt > 0 ? Number(amt.toFixed(2)) : "";
+                            })()}
+                            onChange={(event) => {
+                              const gross = approvalLineBillableQuantity(line) * (Number(line.unitPrice) || 0);
+                              if (gross <= 0) return;
+                              const rawAmount = Math.max(0, Number(event.target.value) || 0);
+                              const clampedAmount = Math.min(gross, rawAmount);
+                              const nextRate = Number(((clampedAmount / gross) * 100).toFixed(8));
+                              updateLine(index, { discountRate: nextRate });
+                            }}
                           />
                         </label>
 
@@ -21610,6 +21858,9 @@ function ApprovalFormEditor({
           </div>
           {!isPackingList && (
             <div className="approval-live-totals-bar">
+              {!hasMixedCurrencies && totals.lineDiscountTotal > 0 && (
+                <span><small>{isProforma ? "Product discounts" : "Ürün iskontoları"}</small><b>-{dualMoney(totals.lineDiscountTotal, form).primary}</b></span>
+              )}
               <span><small>{isProforma ? "Subtotal" : "Ara toplam"}</small><b>{hasMixedCurrencies ? approvalBreakdownMoney(totals.currencyBreakdown, "subtotal") : dualMoney(totals.subtotal, form).primary}</b></span>
               <span><small>{isProforma ? "Tax" : vatRateLabel}</small><b>{hasMixedCurrencies ? approvalBreakdownMoney(totals.currencyBreakdown, "vat") : dualMoney(totals.vat, form).primary}</b></span>
               <span className="is-grand"><small>{hasMixedCurrencies ? (isProforma ? "Total (TRY equivalent)" : "Genel toplam (TRY karşılığı)") : (isProforma ? "Total" : "Genel toplam")}</small><b>{hasMixedCurrencies ? formatMoney(totals.totalTry, "TRY") : dualMoney(totals.total, form).primary}</b></span>
@@ -21627,15 +21878,60 @@ function ApprovalFormEditor({
                   max="100"
                   step="0.01"
                   placeholder="0"
-                  value={form.overallDiscountRate || ""}
+                  value={form.overallDiscountRate ? Number(Number(form.overallDiscountRate).toFixed(4)) : ""}
                   onChange={(event) =>
                     setForm({
                       ...form,
-                      overallDiscountRate: Number(event.target.value),
+                      overallDiscountRate: Math.min(100, Math.max(0, Number(event.target.value) || 0)),
                     })
                   }
                 />
               </label>
+              {!hasMixedCurrencies && (
+                <label className="approval-input-box">
+                  <span className="approval-box-label">{isProforma ? `Overall discount (${form.currency})` : `Genel iskonto (${form.currency})`}</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    placeholder="0.00"
+                    disabled={totals.subtotal <= 0}
+                    value={totals.overallDiscount > 0 ? Number(totals.overallDiscount.toFixed(2)) : ""}
+                    onChange={(event) => {
+                      if (totals.subtotal <= 0) return;
+                      const amt = Math.min(totals.subtotal, Math.max(0, Number(event.target.value) || 0));
+                      setForm({
+                        ...form,
+                        overallDiscountRate: Number(((amt / totals.subtotal) * 100).toFixed(8)),
+                      });
+                    }}
+                  />
+                </label>
+              )}
+              {!hasMixedCurrencies && (
+                <label className="approval-input-box">
+                  <span className="approval-box-label">{isProforma ? `Target total (${form.currency})` : `Hedef genel toplam (${form.currency})`}</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    placeholder="0.00"
+                    disabled={totals.baseTotalWithVat <= 0}
+                    value={totals.total > 0 ? Number(totals.total.toFixed(2)) : ""}
+                    onChange={(event) => {
+                      if (totals.baseTotalWithVat <= 0) return;
+                      const target = Math.max(0, Number(event.target.value) || 0);
+                      const fixedExtras = (Number(form.extraCharge) || 0) + totals.freight + totals.insurance;
+                      const clampedNet = Math.min(totals.baseTotalWithVat, Math.max(0, target - fixedExtras));
+                      const nextRate = Number(((1 - clampedNet / totals.baseTotalWithVat) * 100).toFixed(8));
+                      setForm({
+                        ...form,
+                        overallDiscountRate: Math.min(100, Math.max(0, nextRate)),
+                      });
+                    }}
+                  />
+                </label>
+              )}
               <label className="approval-input-box">
                 <span className="approval-box-label">{isProforma ? "Additional charge label" : "Ek masraf adı"}</span>
                 <input
@@ -21826,7 +22122,10 @@ function ApprovalFormEditor({
                 </div>
               </div>
             </header>
-            <table>
+            {(() => {
+              const hasLineDiscounts = !isPackingList && form.lines.some((line) => Number(line.discountRate) > 0);
+              return (
+            <table className={hasLineDiscounts ? "has-discount-col" : undefined}>
               <thead>
                 <tr>
                   <th>#</th>
@@ -21834,6 +22133,7 @@ function ApprovalFormEditor({
                   <th>{isPackingList || hasNestedExportPackages ? "Packages" : isProforma ? "Rolls" : "Rulo"}</th>
                   <th>{isProforma ? (hasNestedExportPackages ? "Contents / Unit" : "Quantity / Unit") : "Miktar"}</th>
                   <th>{isPackingList ? "Net Weight" : isProforma ? "Unit Price" : "Birim Fiyatı"}</th>
+                  {hasLineDiscounts && <th>{isProforma ? "Discount" : "İskonto"}</th>}
                   <th>{isPackingList ? "Gross Weight" : isProforma ? "Amount" : "Toplam"}</th>
                 </tr>
               </thead>
@@ -21872,6 +22172,9 @@ function ApprovalFormEditor({
                   const lineCurrency = approvalLineCurrency(line, form);
                   const lineExchangeRate = approvalLineExchangeRate(line, form);
                   const price = dualMoney(line.unitPrice, form, lineCurrency, lineExchangeRate);
+                  const lineDiscountRate = Math.min(100, Math.max(0, Number(line.discountRate) || 0));
+                  const lineDiscountAmount = approvalLineBillableQuantity(line) * (Number(line.unitPrice) || 0) * (lineDiscountRate / 100);
+                  const discountMoney = dualMoney(lineDiscountAmount, form, lineCurrency, lineExchangeRate);
                   const total = dualMoney(totals.lines[index].sourceNet, form, lineCurrency, lineExchangeRate);
                   return (
                     <tr key={index}>
@@ -21898,6 +22201,18 @@ function ApprovalFormEditor({
                         {!isProforma && price.local && <small>{price.local}</small>}
                         </>
                       </td>
+                      {hasLineDiscounts && (
+                        <td>
+                          {lineDiscountRate > 0 ? (
+                            <>
+                              <b>-{discountMoney.primary}</b>
+                              {!isProforma && discountMoney.local && <small>{discountMoney.local}</small>}
+                            </>
+                          ) : (
+                            <span className="approval-discount-none">-</span>
+                          )}
+                        </td>
+                      )}
                       <td>
                         <>
                         <b>{total.primary}</b>
@@ -21914,6 +22229,8 @@ function ApprovalFormEditor({
                 </tr>}
               </tbody>
             </table>
+              );
+            })()}
             {isMultiPage && (
               <footer className="approval-page-footer approval-page-1-footer">
                 <span>Powered by <AriXLogo /> <b>AriX</b> {isProforma ? "Order system" : "Sipariş sistemi"}</span>
@@ -22016,7 +22333,7 @@ function ApprovalFormEditor({
               </span>
               {(form.overallDiscountRate || 0) > 0 && (
                 <span className="approval-discount-total">
-                  {isProforma ? "Discount" : "Genel iskonto"} %{form.overallDiscountRate}{" "}
+                  {isProforma ? "Discount" : "Genel iskonto"} %{Number(Number(form.overallDiscountRate).toFixed(2))}{" "}
                   <b>
                     <i>{hasMixedCurrencies ? approvalBreakdownMoney(totals.currencyBreakdown, "discount", true) : `-${dualMoney(totals.overallDiscount, form).primary}`}</i>
                     {!hasMixedCurrencies && !isProforma && <small>-{dualMoney(totals.overallDiscount, form).local}</small>}
@@ -22039,6 +22356,17 @@ function ApprovalFormEditor({
               </span>
               {isCommercialInvoice && totals.freight > 0 && <span>Freight <b><i>{dualMoney(totals.freight, form).primary}</i></b></span>}
               {isCommercialInvoice && totals.insurance > 0 && <span>Insurance <b><i>{dualMoney(totals.insurance, form).primary}</i></b></span>}
+              {!hasMixedCurrencies && (totals.lineDiscountTotal > 0 || totals.overallDiscount > 0) && (
+                <span className="approval-discount-total">
+                  {!form.vatIncluded && totals.vat > 0
+                    ? (isProforma ? "Total discount (incl. tax)" : "Toplam iskonto (KDV dâhil)")
+                    : (isProforma ? "Total discount" : "Toplam iskonto")}{" "}
+                  <b>
+                    <i>-{dualMoney(totals.totalDiscountWithVat, form).primary}</i>
+                    {!isProforma && <small>-{dualMoney(totals.totalDiscountWithVat, form).local}</small>}
+                  </b>
+                </span>
+              )}
               <strong>
                 {hasMixedCurrencies ? (isProforma ? "Total (TRY equivalent)" : "Genel toplam (TRY karşılığı)") : (isProforma ? "Total" : "Genel toplam")}{" "}
                 <b>
