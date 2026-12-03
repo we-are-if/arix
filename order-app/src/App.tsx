@@ -9455,6 +9455,28 @@ function prefetchOrderPdf(order: Order): void {
     .finally(() => { clientPdfPrefetchInFlight.delete(cacheKey); });
 }
 
+function printRenderedPdf(pages: HTMLDivElement | null) {
+  const viewer = pages?.closest(".approval-pdf-viewer");
+  if (!viewer || document.body.classList.contains("printing-pdf-viewer")) return false;
+  const cleanup = () => {
+    viewer.classList.remove("is-print-target");
+    document.body.classList.remove("printing-pdf-viewer");
+    window.removeEventListener("afterprint", cleanup);
+    window.clearTimeout(fallback);
+  };
+  const fallback = window.setTimeout(cleanup, 120_000);
+  viewer.classList.add("is-print-target");
+  document.body.classList.add("printing-pdf-viewer");
+  window.addEventListener("afterprint", cleanup, { once: true });
+  try {
+    window.print();
+    return true;
+  } catch (cause) {
+    cleanup();
+    throw cause;
+  }
+}
+
 function ApprovalPdfViewer({ order, session, allowApproval, historical = false, historicalRevisionId = "", previewPdfBlob, previewFilename, waitingForPreviewBlob = false, onFallbackPreviewNeeded, allowShare = true, onCustomerSend, extraActions, onClose, onEdit, onApprove, onReject, onWithdraw, onPrinted }: {
   order: Order;
   session: Session;
@@ -9478,6 +9500,7 @@ function ApprovalPdfViewer({ order, session, allowApproval, historical = false, 
   const [pdfBlob, setPdfBlob] = useState<Blob | null>(previewPdfBlob ?? null);
   const [error, setError] = useState("");
   const [pdfRendered, setPdfRendered] = useState(false);
+  const [pdfPrintReady, setPdfPrintReady] = useState(false);
   const [zoom, setZoom] = useState(1);
   const [viewerMoreOpen, setViewerMoreOpen] = useState(false);
   const viewerMoreBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -9562,6 +9585,7 @@ function ApprovalPdfViewer({ order, session, allowApproval, historical = false, 
     const pages = pagesRef.current;
     pages.replaceChildren();
     setPdfRendered(false);
+    setPdfPrintReady(false);
     void (async () => {
       try {
         const pdfjs = await preloadPdfRenderer();
@@ -9586,6 +9610,7 @@ function ApprovalPdfViewer({ order, session, allowApproval, historical = false, 
           await page.render({ canvas, canvasContext: context, viewport }).promise;
           if (pageNumber === 1 && !cancelled) setPdfRendered(true);
         }
+        if (!cancelled) setPdfPrintReady(true);
       } catch (cause) {
         if (!cancelled) setError(cause instanceof Error ? cause.message : "PDF görüntülenemedi.");
       }
@@ -9638,7 +9663,7 @@ function ApprovalPdfViewer({ order, session, allowApproval, historical = false, 
   };
 
   const printPdf = async () => {
-    if (!pdfBlob || !pdfRendered) return;
+    if (!pdfBlob || !pdfPrintReady) return;
     const markAsPrinted = async () => {
       if (!isUlkuPrintTracking || order.approvalForm?.status !== "approved") return;
       try {
@@ -9667,15 +9692,10 @@ function ApprovalPdfViewer({ order, session, allowApproval, historical = false, 
         return;
       }
     }
-    const cleanup = () => document.body.classList.remove("printing-pdf-viewer");
-    document.body.classList.add("printing-pdf-viewer");
-    window.addEventListener("afterprint", cleanup, { once: true });
-    void document.body.offsetHeight;
     try {
-      window.print();
-      await markAsPrinted();
-    } finally {
-      window.setTimeout(cleanup, 2_000);
+      if (printRenderedPdf(pagesRef.current)) await markAsPrinted();
+    } catch (cause) {
+      setError(cause instanceof Error ? `Yazdırma ekranı açılamadı: ${cause.message}` : "Yazdırma ekranı açılamadı.");
     }
   };
 
@@ -9695,7 +9715,7 @@ function ApprovalPdfViewer({ order, session, allowApproval, historical = false, 
               <X aria-hidden="true" /><span>Reddet</span>
             </button>
           )}
-          <button className="mobile-hide-print" type="button" disabled={!pdfRendered} onClick={() => void printPdf()}>
+          <button className="mobile-hide-print" type="button" disabled={!pdfPrintReady} onClick={() => void printPdf()}>
             <Printer aria-hidden="true" /><span>Yazdır</span>
           </button>
           <button type="button" disabled={!pdfBlob} onClick={downloadPdf}>
@@ -11439,15 +11459,7 @@ function PriceQuotePdfViewer({
   };
   const print = () => {
     if (!pdfRendered) return;
-    const cleanup = () => document.body.classList.remove("printing-pdf-viewer");
-    document.body.classList.add("printing-pdf-viewer");
-    window.addEventListener("afterprint", cleanup, { once: true });
-    void document.body.offsetHeight;
-    try {
-      window.print();
-    } finally {
-      window.setTimeout(cleanup, 2_000);
-    }
+    printRenderedPdf(pagesRef.current);
   };
 
   const content = (
