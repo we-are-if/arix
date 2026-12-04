@@ -5634,7 +5634,32 @@ function deliveryWaitingProduct(db, line) {
     || (db.orderCatalog || []).find((product) => Number(product.id) === Number(line.productId));
 }
 
-function deliveryWaitingSummary(record, db = null) {
+function deliveryWaitingSalePrices(items, document) {
+  const currency = String(document?.currency || "TRY").toUpperCase();
+  if (!document || !["TRY", "USD", "EUR"].includes(currency)) return {};
+  const lines = document.lines || [];
+  const date = String(document.documentDate || document.createdAt || "").slice(0, 10);
+  const rate = Number(document.invoiceDetails?.exchangeRate || document.exchangeRate) || undefined;
+  return Object.fromEntries(items.flatMap((item) => {
+    const matches = (line) => line && (
+      line.productId != null && String(line.productId) === String(item.financeProductId ?? item.productId) ||
+      item.productCode && String(line.code || line.sku || "").trim().toLocaleUpperCase("tr") === String(item.productCode).trim().toLocaleUpperCase("tr")
+    );
+    const indexed = item.sourceLineId != null
+      ? lines.find((line) => String(line.id) === String(item.sourceLineId))
+      : lines[item.lineIndex];
+    const candidates = matches(indexed) ? [indexed] : lines.filter(matches);
+    if (candidates.length !== 1) return [];
+    const [line] = candidates;
+    const quantity = Number(line.qty ?? line.quantity);
+    const recordedAmount = line.payableAmount ?? line.total;
+    const amount = Number(recordedAmount);
+    if (!(quantity > 0) || recordedAmount == null || !Number.isFinite(amount) || amount < 0) return [];
+    return [[item.id, { currency, amountPerUnit: amount / quantity, unit: line.unit, rate, date }]];
+  }));
+}
+
+function deliveryWaitingSummary(record, db = null, deliveryDatesByOrderId = null) {
   const releases = Array.isArray(record.releases) ? record.releases : [];
   const sourceItems = new Map();
   for (const item of record.items || []) {
@@ -5726,7 +5751,12 @@ function deliveryWaitingSummary(record, db = null) {
   }
   const outstanding = items.some((item) => item.remainingQuantity > 0.000001 || item.remainingRollCount > 0);
   const active = releases.some((release) => !release.deliveredAt && !release.cancelledAt);
-  return { ...record, items, groupForms, status: outstanding ? "waiting" : active ? "active" : "completed" };
+  const datedReleases = deliveryDatesByOrderId ? releases.map((release) => {
+    if (!release.deliveredAt || release.deliveryDate) return release;
+    const deliveryDate = deliveryDatesByOrderId.get(String(release.orderId));
+    return deliveryDate ? { ...release, deliveryDate } : release;
+  }) : releases;
+  return { ...record, items, releases: datedReleases, groupForms, status: outstanding ? "waiting" : active ? "active" : "completed" };
 }
 
 function deferredReleaseForOrder(db, order) {
@@ -5932,6 +5962,7 @@ function completeDeferredDeliveryRelease(db, order, actor, at) {
     return { ...item, waitingItemId: waitingItem?.id || waitingItemId, deliveredQuantity: quantity, deliveredRollCount: rollCount };
   });
   release.deliveredAt = at;
+  release.deliveryDate = order.deliveryDate;
   release.deliveredBy = actor;
   release.deliveryNote = order.deliveryNote || "";
   release.despatchNumber = order.despatchNumber || "";
@@ -7585,7 +7616,7 @@ async function handleOrderBoard(req, res, url, parts) {
 
   if (parts[1] === "delivery-waiting") {
     const canManageWaiting = workflowRole === "owner" || hasPermission(req.authUser, "orders.create") || hasPermission(req.authUser, "orders.edit") || hasPermission(req.authUser, "order_forms.edit");
-    const canViewWaiting = canManageWaiting || hasPermission(req.authUser, "order_forms.view") || hasPermission(req.authUser, "orders.days.view");
+    const canViewWaiting = canManageWaiting || canViewOrderForms(req.authUser) || hasPermission(req.authUser, "orders.days.view");
     if (req.method === "GET" && !canViewWaiting) return send(res, 403, { error: "Teslimat bekleyen satışları görüntüleme yetkiniz yok." });
     if (req.method !== "GET" && !canManageWaiting) return send(res, 403, { error: "Teslimat bekleyen satışları yönetme yetkiniz yok." });
     const canViewAllWaiting = workflowRole === "owner" || hasPermission(req.authUser, "orders.view_all");
@@ -7603,9 +7634,23 @@ async function handleOrderBoard(req, res, url, parts) {
     const waitingId = String(parts[2] || "");
 
     if (req.method === "GET" && !waitingId) {
+      const deliveryDatesByOrderId = new Map(db.orderBoard
+        .filter((order) => order.status === "delivered" && order.deliveryDate)
+        .map((order) => [String(order.id), order.deliveryDate]));
+      const includeSales = url.searchParams.get("salesReport") === "1" &&
+        (workflowRole === "owner" || canViewOrderForms(req.authUser));
+      const salesById = includeSales ? new Map((db.documents || [])
+        .filter((document) => document.type === "sale" && document.posted !== false)
+        .map((document) => [String(document.id), document])) : null;
       const data = (db.deliveryWaiting || [])
         .filter(maySeeWaiting)
-        .map((record) => deliveryWaitingSummary(record, db))
+        .map((record) => deliveryWaitingSummary(record, db, deliveryDatesByOrderId))
+        .map((record) => {
+          if (!salesById) return record;
+          const customer = findOrderCustomerByName(db.orderCustomers, record.customerName);
+          const source = salesById.get(String(record.sourceDocumentId || ""));
+          return { ...record, salesRepresentative: customer?.salesRepresentative || "", salePrices: deliveryWaitingSalePrices(record.items, source) };
+        })
         .sort((left, right) => String(right.updatedAt || right.createdAt).localeCompare(String(left.updatedAt || left.createdAt)));
       return send(res, 200, { data });
     }

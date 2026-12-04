@@ -6,7 +6,7 @@ import readXlsxFile, { readSheet } from "read-excel-file/browser";
 import QRCode from "qrcode";
 import { Archive, ArrowLeft, BarChart3, Bell, Building2, CalendarDays, Camera, Check, ChevronDown, ChevronLeft, ChevronRight, CircleDollarSign, ClipboardCopy, Download, Eye, FileText, HandCoins, Layers3, ListChecks, Lock, LockOpen, Maximize2, Megaphone, Menu, MessageSquare, Moon, MoreHorizontal, MoreVertical, NotepadText, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Printer, RotateCcw, ScanText, Scissors, Search, Send, Settings2, Share2, Smartphone, Sun, Trash2, TrendingUp, Truck, UserRound, UsersRound, X } from "lucide-react";
 import AriXLogo from "../../src/components/AriXLogo";
-import { matchOrderFormItems, mergeFormWarning } from "../../shared/orderFormItems.js";
+import { matchOrderFormItems, mergeFormWarning, orderLineMatchesItem } from "../../shared/orderFormItems.js";
 import { sortApprovalHistory } from "../../shared/approvalFormHistory.js";
 import { TeamChatWidget } from "./components/TeamChatWidget";
 import { AriXLiveMascot } from "./components/AriXLiveMascot";
@@ -883,6 +883,7 @@ type DeliveryWaitingItem = {
   remainingRollCount: number;
   cancellations?: DeliveryBalanceCancellation[];
   sourceGroupId?: string;
+  lineIndex?: number;
   sourceGroupLabel?: string;
   sourceGroupRange?: string;
 };
@@ -905,6 +906,7 @@ type DeliveryWaitingRelease = {
   createdAt: string;
   createdBy: string;
   deliveredAt?: string;
+  deliveryDate?: string;
   deliveredBy?: string;
   deliveryNote?: string;
   despatchNumber?: string;
@@ -959,7 +961,18 @@ type DeliveryWaiting = {
   number: string;
   sourceType: "finance_sale" | "opening_balance" | "order_draft";
   sourceDocumentId?: string;
+  isTest?: boolean;
+  isLoanReturn?: boolean;
+  sourceOrderIds?: string[];
   customerName: string;
+  salesRepresentative?: string;
+  salePrices?: Record<string, {
+    currency: ApprovalForm["currency"];
+    amountPerUnit: number;
+    unit?: string;
+    rate?: number;
+    date?: string;
+  }>;
   note?: string;
   status: "waiting" | "active" | "completed";
   items: DeliveryWaitingItem[];
@@ -2818,8 +2831,8 @@ export default function App() {
       setDeletedOrders([]);
       setArchivedOrders([]);
     }
-    if (workflowRole(session.role) === "owner" || sessionCan(session, "orders.create") || sessionCan(session, "order_forms.edit") || sessionCan(session, "order_forms.view") || sessionCan(session, "orders.days.view")) {
-      tasks.push(api<DeliveryWaiting[]>("/api/orders/delivery-waiting").then(setDeliveryWaiting));
+    if (workflowRole(session.role) === "owner" || ["orders.create", "orders.edit", "orders.days.view", "order_forms.view", "order_forms.edit", "order_forms.approve", "order_forms.reject_approved", "order_forms.delete_revision", "order_forms.export_manage"].some((permission) => sessionCan(session, permission))) {
+      tasks.push(api<DeliveryWaiting[]>("/api/orders/delivery-waiting?salesReport=1").then(setDeliveryWaiting));
     } else {
       setDeliveryWaiting([]);
     }
@@ -3072,7 +3085,7 @@ export default function App() {
         ready: boardOrders.filter((order) => order.status === "ready"),
         delivered: boardOrders.filter((order) => {
           if (order.status !== "delivered") return false;
-          const deliveredDate = order.deliveryDate || localCalendarDay(order.deliveredAt);
+          const deliveredDate = orderDeliveryDay(order);
           return !orderDay?.date
             || order.businessDate === orderDay.date
             || deliveredDate === orderDay.date;
@@ -3109,9 +3122,8 @@ export default function App() {
         ]);
       }
       if (order.status === "cancelled") continue;
-      const value = order.status === "delivered" && (order.deliveryDate || order.deliveredAt)
-        ? order.deliveryDate || order.deliveredAt!
-        : order.businessDate || order.createdAt || new Date().toISOString();
+      const deliveryDay = order.status === "delivered" ? orderDeliveryDay(order) : "";
+      const value = deliveryDay || order.businessDate || order.createdAt || new Date().toISOString();
       if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
         groups.set(value, [...(groups.get(value) ?? []), order]);
         continue;
@@ -6596,7 +6608,10 @@ type DeliveryReportEvent = {
   orderNumber: string;
   meters: number;
   items: DeliveryWaitingRelease["items"];
+  prices: Array<{ currency: ApprovalForm["currency"]; amount: number; rate?: number; date: string }>;
+  unpriced: number;
 };
+type SalesReportMovement = { date: string; representative: string; approved: number; meters: number; delivered: number; usd: number; tryTotal: number };
 type SalesReportRow = { name: string; approved: number; pending: number; rejected: number; meters: number; delivered: number; deliveryCount: number; usd: number; tryTotal: number; previousValue: number; orders: Order[]; deliveries: DeliveryReportEvent[] };
 
 function localCalendarDay(value?: string) {
@@ -6605,6 +6620,10 @@ function localCalendarDay(value?: string) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Istanbul", year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
+}
+
+function orderDeliveryDay(order?: Pick<Order, "deliveryDate" | "deliveredAt">) {
+  return order?.deliveryDate || localCalendarDay(order?.deliveredAt);
 }
 
 function reportIsoDate(value?: string) { return String(value || "").slice(0, 10); }
@@ -6626,6 +6645,34 @@ function reportPeriodBefore(from: string, to: string) {
   return { from: shiftReportDate(previousTo, -(length - 1)), to: previousTo };
 }
 
+function deliverySalePrice(item: DeliveryWaitingRelease["items"][number], waiting: DeliveryWaiting, sources: Order[], date: string) {
+  const quantity = Math.max(0, Number(item.deliveredQuantity ?? item.preparedQuantity ?? item.quantity) || 0);
+  const rolls = Math.max(0, Number(item.deliveredRollCount ?? item.preparedRollCount ?? item.orderedRollCount) || 0);
+  const source = item.waitingItemId ? waiting.items.find((line) => line.id === item.waitingItemId) : undefined;
+  for (const order of sources) {
+    const form = order.approvalForm;
+    if (!form || (form.status !== "approved" && !order.quoteId)) continue;
+    const indexed = order.id === source?.sourceGroupId?.slice("order:".length)
+      && source?.sourceGroupId?.startsWith("order:") && source.lineIndex != null
+      ? form.lines[source.lineIndex] : undefined;
+    const matches = form.lines.filter((line) => orderLineMatchesItem(line, item));
+    const line = indexed && orderLineMatchesItem(indexed, item) ? indexed : matches.length === 1 ? matches[0] : undefined;
+    if (!line || line.unitPrice == null || !Number.isFinite(Number(line.unitPrice)) || Number(line.unitPrice) < 0) continue;
+    const delivered = line.unit === "ROLL" ? rolls : quantity;
+    if (delivered <= 0) continue;
+    const net = approvalLineFinalAmount({ ...line, quantity: delivered }) * (1 - Math.min(100, Math.max(0, Number(form.overallDiscountRate) || 0)) / 100);
+    const amount = net * (form.vatIncluded ? 1 : 1 + (Number(line.vatRate) || 0) / 100);
+    const currency = approvalLineCurrency(line, form);
+    const rate = approvalLineExchangeRate(line, form);
+    return { amount, currency, rate: currency === "TRY" || rate > 1 ? rate : undefined, date: form.date || date };
+  }
+  const price = item.waitingItemId ? waiting.salePrices?.[item.waitingItemId] : undefined;
+  if (!price) return undefined;
+  const delivered = /^(roll|rulo)$/i.test(price.unit ?? "") ? rolls : quantity;
+  if (delivered <= 0) return undefined;
+  return { ...price, amount: price.amountPerUnit * delivered, date: price.date || date };
+}
+
 function SalesRepresentativeReport({ orders, operationalOrders, deliveryWaiting, onOpenForm }: { orders: Order[]; operationalOrders: Order[]; deliveryWaiting: DeliveryWaiting[]; onOpenForm: (order: Order) => void }) {
   const today = new Date();
   const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
@@ -6633,75 +6680,151 @@ function SalesRepresentativeReport({ orders, operationalOrders, deliveryWaiting,
   const [periodMode, setPeriodMode] = useState<"day" | "week" | "month" | "year" | "custom">("month");
   const [from, setFrom] = useState(monthStart); const [to, setTo] = useState(todayIso);
   const [sort, setSort] = useState<SalesReportSort>("meters"); const [expanded, setExpanded] = useState("");
-  const [usdRates, setUsdRates] = useState<Record<string, number>>({});
+  const [reportRates, setReportRates] = useState<Record<string, number>>({});
   const previous = useMemo(() => reportPeriodBefore(from, to), [from, to]);
-  const periodOrders = useMemo(() => orders.filter((order) => { const date = reportFormDate(order); return date >= previous.from && date <= to; }), [orders, previous.from, to]);
+  const waitingOrderIds = useMemo(() => new Set(deliveryWaiting.flatMap((waiting) => [
+    ...(waiting.sourceOrderIds ?? []), ...waiting.releases.map((release) => release.orderId),
+    ...Object.values(waiting.groupForms ?? {}).flatMap((group) => group.orderId ? [group.orderId] : []),
+  ])), [deliveryWaiting]);
+  const countsByDelivery = (order: Order) => Boolean(order.deferredDeliveryWaitingId || order.deliveryWaitingSourceId || waitingOrderIds.has(String(order.id)));
   const deliveryEvents = useMemo<DeliveryReportEvent[]>(() => {
     const linkedOrders = new Map<string, Order>();
-    [...orders, ...operationalOrders].forEach((order) => {
+    [...operationalOrders, ...orders].forEach((order) => {
       linkedOrders.set(String(order.id), order);
       linkedOrders.set(order.number, order);
     });
-    return deliveryWaiting.flatMap((record) => record.releases
+    const seen = new Set<string>();
+    return deliveryWaiting.filter((record) => !record.isTest && !record.isLoanReturn).flatMap((record) => record.releases
       .filter((release) => Boolean(release.deliveredAt) && !release.cancelledAt)
-      .map((release) => {
+      .flatMap((release) => {
         const linked = linkedOrders.get(String(release.orderId)) || linkedOrders.get(release.orderNumber);
+        if (linked?.isTest || linked?.isLoanReturn || seen.has(release.orderId || release.id)) return [];
+        seen.add(release.orderId || release.id);
+        const date = release.deliveryDate || orderDeliveryDay(linked) || localCalendarDay(release.deliveredAt);
+        const itemGroup = record.items.find((item) => item.id === release.items[0]?.waitingItemId)?.sourceGroupId;
+        const groupSourceId = record.groupForms?.[itemGroup || "invoice"]?.orderId;
+        const inheritedId = linked?.inheritedApprovalForm?.orderId;
+        const sourceOrders = [linked, groupSourceId && linkedOrders.get(groupSourceId), inheritedId && linkedOrders.get(inheritedId)]
+          .filter((order): order is Order => Boolean(order));
+        if (record.sourceOrderIds?.length === 1 && !groupSourceId && !inheritedId) {
+          const source = linkedOrders.get(record.sourceOrderIds[0]);
+          if (source && source !== linked) sourceOrders.push(source);
+        }
         const meters = release.items.reduce((sum, item) => {
-          if (isCustomUnitItem(item)) return sum;
+          if (isCustomUnitItem(item) && !/^(mt|m)$/i.test(item.unit || "")) return sum;
           return sum + Math.max(0, Number(item.deliveredQuantity ?? item.preparedQuantity ?? item.quantity) || 0);
         }, 0);
-        return {
+        const prices = release.items.flatMap((item) => {
+          const price = deliverySalePrice(item, record, sourceOrders, date);
+          return price ? [price] : [];
+        });
+        return [{
           id: `${record.id}:${release.id}`,
-          date: localCalendarDay(release.deliveredAt),
-          representative: linked ? reportRepresentative(linked) : release.createdBy || record.createdBy || "Belirtilmemiş",
+          date,
+          representative: sourceOrders.map((order) => order.approvalForm?.salesRepresentative?.trim()).find(Boolean)
+            || record.salesRepresentative || linked?.createdBy || release.createdBy || record.createdBy || "Belirtilmemiş",
           customerName: linked?.customerName || record.customerName,
           orderNumber: release.orderNumber,
           meters,
           items: release.items,
-        };
+          prices,
+          unpriced: release.items.length - prices.length,
+        }];
       }));
   }, [orders, operationalOrders, deliveryWaiting]);
 
+  const rateRequests = new Set<string>();
+  for (const order of orders) {
+    const date = reportFormDate(order);
+    if (order.approvalForm?.status === "approved" && date >= previous.from && date <= to && !countsByDelivery(order)
+      && !approvalUsedRates(order.approvalForm).some((rate) => rate.currency === "USD" && rate.rate > 0)) rateRequests.add(`USD:${date}`);
+  }
+  for (const event of deliveryEvents) {
+    if (event.date < previous.from || event.date > to) continue;
+    for (const price of event.prices) {
+      if (price.currency !== "USD") rateRequests.add(`USD:${price.date}`);
+      if (price.currency !== "TRY" && !(Number(price.rate) > 1)) rateRequests.add(`${price.currency}:${price.date}`);
+    }
+  }
+  const missingRateKeys = [...rateRequests].filter((key) => reportRates[key] === undefined).sort().join(",");
   useEffect(() => {
-    const missing = [...new Set(periodOrders.map(reportFormDate).filter(Boolean))].filter((date) => !usdRates[date]);
-    if (!missing.length) return;
+    if (!missingRateKeys) return;
     let cancelled = false;
-    Promise.all(missing.map(async (date) => { try { const result = await requestOrderRate("USD", date); return [date, Number(result.rate) || 0] as const; } catch { return [date, 0] as const; } }))
-      .then((entries) => { if (!cancelled) setUsdRates((current) => ({ ...current, ...Object.fromEntries(entries.filter(([, rate]) => rate > 0)) })); });
+    Promise.all(missingRateKeys.split(",").map(async (key) => {
+      const [currency, date] = key.split(":");
+      try { const result = await requestOrderRate(currency, date); return [key, Number(result.rate) || 0] as const; }
+      catch { return [key, 0] as const; }
+    })).then((entries) => { if (!cancelled) setReportRates((current) => ({ ...current, ...Object.fromEntries(entries) })); });
     return () => { cancelled = true; };
-  }, [periodOrders, usdRates]);
+  }, [missingRateKeys]);
 
   const formValue = (order: Order) => {
     const form = order.approvalForm!; const totals = approvalTotals(form);
     const storedUsdRate = approvalUsedRates(form).find((rate) => rate.currency === "USD" && rate.rate > 0)?.rate;
-    const usdRate = storedUsdRate || usdRates[reportFormDate(order)] || 0;
+    const usdRate = storedUsdRate || reportRates[`USD:${reportFormDate(order)}`] || 0;
     return { meters: reportMeters(form), tryTotal: totals.totalTry, usd: usdRate > 0 ? totals.totalTry / usdRate : 0 };
   };
+  const deliveryValue = (event: DeliveryReportEvent) => event.prices.reduce((total, price) => {
+    const rate = price.currency === "TRY" ? 1 : Number(price.rate) > 1 ? Number(price.rate) : reportRates[`${price.currency}:${price.date}`];
+    const usdRate = reportRates[`USD:${price.date}`];
+    const converted = rate > 0 ? price.amount * rate : 0;
+    if (!(rate > 0)) total.tryMissing = true;
+    if (price.currency !== "USD" && (!(rate > 0) || !(usdRate > 0))) total.usdMissing = true;
+    total.tryTotal += converted;
+    total.usd += price.currency === "USD" ? price.amount : usdRate > 0 ? converted / usdRate : 0;
+    return total;
+  }, { usd: 0, tryTotal: 0, usdMissing: event.unpriced > 0, tryMissing: event.unpriced > 0 });
+
+  const salesMovements = useMemo<SalesReportMovement[]>(() => [
+    ...orders.flatMap((order) => {
+      if (order.approvalForm?.status !== "approved") return [];
+      const value = countsByDelivery(order) ? { meters: 0, usd: 0, tryTotal: 0 } : formValue(order);
+      return [{ date: reportFormDate(order), representative: reportRepresentative(order), approved: 1, delivered: 0, ...value }];
+    }),
+    ...deliveryEvents.map((event) => {
+      const { usd, tryTotal } = deliveryValue(event);
+      return { date: event.date, representative: event.representative, approved: 0, meters: event.meters, delivered: event.meters, usd, tryTotal };
+    }),
+  ], [orders, waitingOrderIds, deliveryEvents, reportRates]);
   const sortValue = (row: SalesReportRow, key: SalesReportSort) => Number(row[key]) || 0;
   const buildRows = (rangeFrom: string, rangeTo: string) => {
     const map = new Map<string, SalesReportRow>();
     orders.filter((order) => { const date = reportFormDate(order); return Boolean(order.approvalForm && date >= rangeFrom && date <= rangeTo); }).forEach((order) => {
       const form = order.approvalForm!; const name = reportRepresentative(order);
       const row = map.get(name) ?? { name, approved: 0, pending: 0, rejected: 0, meters: 0, delivered: 0, deliveryCount: 0, usd: 0, tryTotal: 0, previousValue: 0, orders: [], deliveries: [] };
-      if (form.status === "approved") { const value = formValue(order); row.approved += 1; row.meters += value.meters; row.usd += value.usd; row.tryTotal += value.tryTotal; row.orders.push(order); }
+      if (form.status === "approved") { row.orders.push(order); }
       else if (form.status === "rejected") row.rejected += 1; else row.pending += 1;
       map.set(name, row);
     });
     deliveryEvents.filter((event) => event.date >= rangeFrom && event.date <= rangeTo).forEach((event) => {
       const row = map.get(event.representative) ?? { name: event.representative, approved: 0, pending: 0, rejected: 0, meters: 0, delivered: 0, deliveryCount: 0, usd: 0, tryTotal: 0, previousValue: 0, orders: [], deliveries: [] };
-      row.delivered += event.meters;
       row.deliveryCount += 1;
       row.deliveries.push(event);
       map.set(row.name, row);
     });
+    for (const movement of salesMovements) {
+      if (movement.date < rangeFrom || movement.date > rangeTo) continue;
+      const row = map.get(movement.representative);
+      if (!row) continue;
+      row.approved += movement.approved;
+      row.meters += movement.meters;
+      row.delivered += movement.delivered;
+      row.usd += movement.usd;
+      row.tryTotal += movement.tryTotal;
+    }
     return map;
   };
   const rows = useMemo(() => {
     const currentRows = buildRows(from, to); const previousRows = buildRows(previous.from, previous.to);
     return [...currentRows.values()].map((row) => ({ ...row, previousValue: sortValue(previousRows.get(row.name) ?? { ...row, approved: 0, meters: 0, delivered: 0, usd: 0, tryTotal: 0 }, sort), orders: [...row.orders].sort((a, b) => reportFormDate(b).localeCompare(reportFormDate(a))), deliveries: [...row.deliveries].sort((a, b) => b.date.localeCompare(a.date)) }))
       .sort((a, b) => sortValue(b, sort) - sortValue(a, sort));
-  }, [orders, deliveryEvents, from, to, previous.from, previous.to, sort, usdRates]);
+  }, [orders, deliveryEvents, salesMovements, from, to, previous.from, previous.to, sort]);
   const totals = rows.reduce((sum, row) => ({ approved: sum.approved + row.approved, meters: sum.meters + row.meters, delivered: sum.delivered + row.delivered, deliveries: sum.deliveries + row.deliveryCount, usd: sum.usd + row.usd, tryTotal: sum.tryTotal + row.tryTotal }), { approved: 0, meters: 0, delivered: 0, deliveries: 0, usd: 0, tryTotal: 0 });
+  const incompleteDeliveries = deliveryEvents.filter((event) => {
+    if (event.date < from || event.date > to) return false;
+    const value = deliveryValue(event);
+    return value.usdMissing || value.tryMissing;
+  }).length;
   const maxValue = Math.max(1, ...rows.map((row) => sortValue(row, sort)));
   const localIso = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
   const selectPeriod = (mode: typeof periodMode) => {
@@ -6730,22 +6853,19 @@ function SalesRepresentativeReport({ orders, operationalOrders, deliveryWaiting,
   const chartColors = ["#5744e7", "#2fcf9d", "#4d7fe5", "#f1aa3f", "#e96186", "#8d69dc"];
   const trendPoints = useMemo(() => {
     const points = new Map<string, { date: string; approved: number; meters: number; delivered: number; usd: number; tryTotal: number }>();
-    orders.filter((order) => {
-      const date = reportFormDate(order);
-      return order.approvalForm?.status === "approved" && date >= from && date <= to;
-    }).forEach((order) => {
-      const date = reportFormDate(order); const value = formValue(order);
+    for (const movement of salesMovements) {
+      const { date } = movement;
+      if (date < from || date > to) continue;
       const point = points.get(date) ?? { date, approved: 0, meters: 0, delivered: 0, usd: 0, tryTotal: 0 };
-      point.approved += 1; point.meters += value.meters; point.usd += value.usd; point.tryTotal += value.tryTotal;
+      point.approved += movement.approved;
+      point.meters += movement.meters;
+      point.delivered += movement.delivered;
+      point.usd += movement.usd;
+      point.tryTotal += movement.tryTotal;
       points.set(date, point);
-    });
-    deliveryEvents.filter((event) => event.date >= from && event.date <= to).forEach((event) => {
-      const point = points.get(event.date) ?? { date: event.date, approved: 0, meters: 0, delivered: 0, usd: 0, tryTotal: 0 };
-      point.delivered += event.meters;
-      points.set(event.date, point);
-    });
-    return [...points.values()].sort((a, b) => a.date.localeCompare(b.date)).slice(-14);
-  }, [orders, deliveryEvents, from, to, usdRates]);
+    }
+    return [...points.values()].sort((a, b) => a.date.localeCompare(b.date));
+  }, [salesMovements, from, to]);
   const chartValue = (point: { approved: number; meters: number; delivered: number; usd: number; tryTotal: number }) => Number(point[sort]) || 0;
   const trendMax = Math.max(1, ...trendPoints.map(chartValue));
   const shareTotal = rows.reduce((sum, row) => sum + sortValue(row, sort), 0);
@@ -6786,13 +6906,13 @@ function SalesRepresentativeReport({ orders, operationalOrders, deliveryWaiting,
   }, [from, to, periodMode]);
   const comparisonData = useMemo(() => comparisonBuckets.map((bucket) => {
     const values = Object.fromEntries(comparisonRepresentatives.map((representative) => [representative.name, 0]));
-    orders.filter((order) => { const date = reportFormDate(order); return order.approvalForm?.status === "approved" && date >= bucket.from && date <= bucket.to && values[reportRepresentative(order)] !== undefined; }).forEach((order) => {
-      const value = formValue(order); const name = reportRepresentative(order);
-      values[name] += sort === "meters" ? value.meters : sort === "delivered" ? 0 : sort === "usd" ? value.usd : sort === "tryTotal" ? value.tryTotal : 1;
-    });
-    if (sort === "delivered") deliveryEvents.filter((event) => event.date >= bucket.from && event.date <= bucket.to && values[event.representative] !== undefined).forEach((event) => { values[event.representative] += event.meters; });
+    for (const movement of salesMovements) {
+      if (movement.date >= bucket.from && movement.date <= bucket.to && Object.hasOwn(values, movement.representative)) {
+        values[movement.representative] += movement[sort];
+      }
+    }
     return { ...bucket, values };
-  }), [comparisonBuckets, comparisonRepresentatives, orders, deliveryEvents, sort, usdRates]);
+  }), [comparisonBuckets, comparisonRepresentatives, salesMovements, sort]);
   const comparisonMax = Math.max(1, ...comparisonData.flatMap((bucket) => Object.values(bucket.values)));
 
   return <div className="sales-report">
@@ -6806,15 +6926,15 @@ function SalesRepresentativeReport({ orders, operationalOrders, deliveryWaiting,
     </header>
     <div className="sales-report-kpis">
       <article className="purple"><span><FileText /> Onaylı form</span><strong>{totals.approved.toLocaleString("tr-TR")}</strong><small>{rows.length} aktif temsilci</small></article>
-      <article className="mint"><span><Layers3 /> Toplam metre</span><strong>{totals.meters.toLocaleString("tr-TR", { maximumFractionDigits: 1 })} mt</strong><small>Manuel farklı birimler hariç</small></article>
+      <article className="mint"><span><Layers3 /> Toplam metre</span><strong>{totals.meters.toLocaleString("tr-TR", { maximumFractionDigits: 1 })} mt</strong><small>Formsuz teslimatlar dahil</small></article>
       <article className="mint"><span><Truck /> Teslim edilen</span><strong>{totals.delivered.toLocaleString("tr-TR", { maximumFractionDigits: 1 })} mt</strong><small>{totals.deliveries} teslimat partisi</small></article>
-      <article className="blue"><span><CircleDollarSign /> USD karşılığı</span><strong>{formatMoney(totals.usd, "USD")}</strong><small>Belge tarihindeki kurla</small></article>
-      <article className="orange"><span><TrendingUp /> TRY karşılığı</span><strong>{formatMoney(totals.tryTotal, "TRY")}</strong><small>Formda kayıtlı kurla</small></article>
+      <article className="blue"><span><CircleDollarSign /> USD karşılığı</span><strong>{formatMoney(totals.usd, "USD")}</strong><small>Fiyatı hesaplanabilen satışlar</small></article>
+      <article className="orange"><span><TrendingUp /> TRY karşılığı</span><strong>{formatMoney(totals.tryTotal, "TRY")}</strong><small>{incompleteDeliveries ? `${incompleteDeliveries} partide fiyat veya kur eksik` : "Form ve teslimat tutarları"}</small></article>
     </div>
     <div className="sales-report-insights">
       <section className="sales-report-trend">
         <header><span><b>Dönem hareketi</b><small>Satış ve günlük teslimat dağılımı</small></span><label><select value={sort} onChange={(event) => setSort(event.target.value as SalesReportSort)}><option value="meters">Satılan metre</option><option value="delivered">Teslim edilen metre</option><option value="usd">USD</option><option value="tryTotal">TRY</option><option value="approved">Form</option></select></label></header>
-        {trendPoints.length ? <div className="sales-report-chart" aria-label={`${metricLabel} grafiği`}>{trendPoints.map((point) => <div className="sales-report-chart-column" key={point.date}><span className="sales-report-chart-value">{sort === "meters" ? `${Math.round(point.meters)} mt` : sort === "delivered" ? `${Math.round(point.delivered)} mt` : sort === "approved" ? point.approved : sort === "usd" ? `$${Math.round(point.usd).toLocaleString("tr-TR")}` : `₺${Math.round(point.tryTotal).toLocaleString("tr-TR")}`}</span><div><i style={{ height: `${Math.max(8, chartValue(point) / trendMax * 100)}%` }} /></div><small>{new Date(`${point.date}T12:00:00`).toLocaleDateString("tr-TR", { day: "numeric", month: "short" })}</small></div>)}</div> : <div className="sales-report-chart-empty"><BarChart3 /><span>Bu dönemde satış veya teslimat yok</span></div>}
+        {trendPoints.length ? <div className="sales-report-chart" aria-label={`${metricLabel} grafiği`}>{trendPoints.map((point) => <div className="sales-report-chart-column" key={point.date}><span className="sales-report-chart-value">{sort === "meters" ? `${Math.round(point.meters)} mt` : sort === "delivered" ? `${Math.round(point.delivered)} mt` : sort === "approved" ? point.approved : sort === "usd" ? `$${Math.round(point.usd).toLocaleString("tr-TR")}` : `₺${Math.round(point.tryTotal).toLocaleString("tr-TR")}`}</span><div><i style={{ height: `${chartValue(point) > 0 ? Math.max(8, chartValue(point) / trendMax * 100) : 0}%` }} /></div><small>{new Date(`${point.date}T12:00:00`).toLocaleDateString("tr-TR", { day: "numeric", month: "short" })}</small></div>)}</div> : <div className="sales-report-chart-empty"><BarChart3 /><span>Bu dönemde satış veya teslimat yok</span></div>}
       </section>
       <section className="sales-report-share">
         <header><b>Satış dağılımı</b><small>{metricLabel}</small></header>
@@ -6830,23 +6950,35 @@ function SalesRepresentativeReport({ orders, operationalOrders, deliveryWaiting,
     </section>
     <section className="sales-report-ranking">
       <header><div><UsersRound /><span><b>Temsilci performans tablosu</b><small>Satış ve gerçekleşen teslimatları karşılaştırın</small></span></div><label><span>Sırala</span><select value={sort} onChange={(event) => setSort(event.target.value as SalesReportSort)}><option value="meters">Satılan metre</option><option value="delivered">Teslim edilen metre</option><option value="usd">USD karşılığı</option><option value="tryTotal">TRY toplamı</option><option value="approved">Onaylı form</option></select></label></header>
-      <div className="sales-report-desktop-table"><table><thead><tr><th>#</th><th>Satış temsilcisi</th><th>Formlar</th><th>Satılan</th><th>Teslim edilen</th><th>USD karşılığı</th><th>TRY karşılığı</th><th>Önceki dönem</th><th /></tr></thead><tbody>{rows.map((row, index) => { const value = sortValue(row, sort); const change = row.previousValue > 0 ? ((value - row.previousValue) / row.previousValue) * 100 : value > 0 ? 100 : 0; const open = expanded === row.name; return <Fragment key={row.name}><tr className={open ? "active" : ""} onClick={() => setExpanded(open ? "" : row.name)}><td><span className="sales-report-rank">{index + 1}</span></td><td><span className="sales-report-person-name"><em style={{ background: chartColors[index % chartColors.length] }}>{row.name.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toLocaleUpperCase("tr-TR")}</em><span><b>{row.name}</b><small>{metricLabel} · {displayMetric(row)}</small></span></span></td><td><b className="approved">{row.approved} onaylı</b><small>{row.pending} bekleyen · {row.rejected} red</small></td><td><b>{row.meters.toLocaleString("tr-TR", { maximumFractionDigits: 1 })} mt</b></td><td><b>{row.delivered.toLocaleString("tr-TR", { maximumFractionDigits: 1 })} mt</b><small>{row.deliveryCount} parti</small></td><td><b>{formatMoney(row.usd, "USD")}</b></td><td><b>{formatMoney(row.tryTotal, "TRY")}</b></td><td><span className={`sales-report-change ${change < 0 ? "negative" : "positive"}`}>{change > 0 ? "+" : ""}{change.toLocaleString("tr-TR", { maximumFractionDigits: 1 })}%</span></td><td><ChevronDown className={open ? "open" : ""} /></td></tr>{open && <tr className="sales-report-table-detail"><td colSpan={9}><SalesReportOrderList row={row} from={from} to={to} formValue={formValue} onOpenForm={onOpenForm} /></td></tr>}</Fragment>; })}</tbody></table></div>
-      <div className="sales-report-mobile-cards">{rows.length ? rows.map((row, index) => { const value = sortValue(row, sort); const change = row.previousValue > 0 ? ((value - row.previousValue) / row.previousValue) * 100 : value > 0 ? 100 : 0; const open = expanded === row.name; return <article className={`sales-report-person ${open ? "expanded" : ""}`} key={row.name}><button type="button" className="sales-report-person-main" onClick={() => setExpanded(open ? "" : row.name)} aria-expanded={open}><span className="sales-report-rank">{index + 1}</span><span className="sales-report-person-name"><em style={{ background: chartColors[index % chartColors.length] }}>{row.name.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toLocaleUpperCase("tr-TR")}</em><span><b>{row.name}</b><small>{row.approved} onaylı · {row.deliveryCount} teslimat{row.pending ? ` · ${row.pending} bekliyor` : ""}{row.rejected ? ` · ${row.rejected} red` : ""}</small></span></span><span className={`sales-report-change ${change < 0 ? "negative" : "positive"}`}>{change > 0 ? "+" : ""}{change.toLocaleString("tr-TR", { maximumFractionDigits: 1 })}%</span><div className="sales-report-person-metrics"><span><small>Satılan</small><b>{row.meters.toLocaleString("tr-TR", { maximumFractionDigits: 1 })} mt</b></span><span><small>Teslim</small><b>{row.delivered.toLocaleString("tr-TR", { maximumFractionDigits: 1 })} mt</b></span><span><small>USD</small><b>{formatMoney(row.usd, "USD")}</b></span></div><span className="sales-report-bar"><i style={{ width: `${Math.max(3, value / maxValue * 100)}%`, background: chartColors[index % chartColors.length] }} /></span><ChevronDown className="sales-report-chevron" /></button>{open && <SalesReportOrderList row={row} from={from} to={to} formValue={formValue} onOpenForm={onOpenForm} />}</article>; }) : <div className="sales-report-empty"><BarChart3 /><b>Bu dönemde raporlanacak hareket yok</b><span>Tarih aralığını değiştirerek tekrar deneyin.</span></div>}</div>
+      <div className="sales-report-desktop-table"><table><thead><tr><th>#</th><th>Satış temsilcisi</th><th>Formlar</th><th>Satılan</th><th>Teslim edilen</th><th>USD karşılığı</th><th>TRY karşılığı</th><th>Önceki dönem</th><th /></tr></thead><tbody>{rows.map((row, index) => { const value = sortValue(row, sort); const change = row.previousValue > 0 ? ((value - row.previousValue) / row.previousValue) * 100 : value > 0 ? 100 : 0; const open = expanded === row.name; return <Fragment key={row.name}><tr className={open ? "active" : ""} onClick={() => setExpanded(open ? "" : row.name)}><td><span className="sales-report-rank">{index + 1}</span></td><td><span className="sales-report-person-name"><em style={{ background: chartColors[index % chartColors.length] }}>{row.name.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toLocaleUpperCase("tr-TR")}</em><span><b>{row.name}</b><small>{metricLabel} · {displayMetric(row)}</small></span></span></td><td><b className="approved">{row.approved} onaylı</b><small>{row.pending} bekleyen · {row.rejected} red</small></td><td><b>{row.meters.toLocaleString("tr-TR", { maximumFractionDigits: 1 })} mt</b></td><td><b>{row.delivered.toLocaleString("tr-TR", { maximumFractionDigits: 1 })} mt</b><small>{row.deliveryCount} parti</small></td><td><b>{formatMoney(row.usd, "USD")}</b></td><td><b>{formatMoney(row.tryTotal, "TRY")}</b></td><td><span className={`sales-report-change ${change < 0 ? "negative" : "positive"}`}>{change > 0 ? "+" : ""}{change.toLocaleString("tr-TR", { maximumFractionDigits: 1 })}%</span></td><td><ChevronDown className={open ? "open" : ""} /></td></tr>{open && <tr className="sales-report-table-detail"><td colSpan={9}><SalesReportOrderList row={row} from={from} to={to} formValue={formValue} deliveryValue={deliveryValue} countsByDelivery={countsByDelivery} onOpenForm={onOpenForm} /></td></tr>}</Fragment>; })}</tbody></table></div>
+      <div className="sales-report-mobile-cards">{rows.length ? rows.map((row, index) => { const value = sortValue(row, sort); const change = row.previousValue > 0 ? ((value - row.previousValue) / row.previousValue) * 100 : value > 0 ? 100 : 0; const open = expanded === row.name; return <article className={`sales-report-person ${open ? "expanded" : ""}`} key={row.name}><button type="button" className="sales-report-person-main" onClick={() => setExpanded(open ? "" : row.name)} aria-expanded={open}><span className="sales-report-rank">{index + 1}</span><span className="sales-report-person-name"><em style={{ background: chartColors[index % chartColors.length] }}>{row.name.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toLocaleUpperCase("tr-TR")}</em><span><b>{row.name}</b><small>{row.approved} onaylı · {row.deliveryCount} teslimat{row.pending ? ` · ${row.pending} bekliyor` : ""}{row.rejected ? ` · ${row.rejected} red` : ""}</small></span></span><span className={`sales-report-change ${change < 0 ? "negative" : "positive"}`}>{change > 0 ? "+" : ""}{change.toLocaleString("tr-TR", { maximumFractionDigits: 1 })}%</span><div className="sales-report-person-metrics"><span><small>Satılan</small><b>{row.meters.toLocaleString("tr-TR", { maximumFractionDigits: 1 })} mt</b></span><span><small>Teslim</small><b>{row.delivered.toLocaleString("tr-TR", { maximumFractionDigits: 1 })} mt</b></span><span><small>USD</small><b>{formatMoney(row.usd, "USD")}</b></span></div><span className="sales-report-bar"><i style={{ width: `${Math.max(3, value / maxValue * 100)}%`, background: chartColors[index % chartColors.length] }} /></span><ChevronDown className="sales-report-chevron" /></button>{open && <SalesReportOrderList row={row} from={from} to={to} formValue={formValue} deliveryValue={deliveryValue} countsByDelivery={countsByDelivery} onOpenForm={onOpenForm} />}</article>; }) : <div className="sales-report-empty"><BarChart3 /><b>Bu dönemde raporlanacak hareket yok</b><span>Tarih aralığını değiştirerek tekrar deneyin.</span></div>}</div>
     </section>
   </div>;
 }
 
-function SalesReportOrderList({ row, from, to, formValue, onOpenForm }: {
+function SalesReportOrderList({ row, from, to, formValue, deliveryValue, countsByDelivery, onOpenForm }: {
   row: SalesReportRow;
   from: string;
   to: string;
   formValue: (order: Order) => { meters: number; usd: number; tryTotal: number };
+  deliveryValue: (event: DeliveryReportEvent) => { usd: number; tryTotal: number; usdMissing: boolean; tryMissing: boolean };
+  countsByDelivery: (order: Order) => boolean;
   onOpenForm: (order: Order) => void;
 }) {
   return <div className="sales-report-person-detail">
     <header><b>Formlar ve gerçekleşen teslimatlar</b><span>{from.split("-").reverse().join(".")} – {to.split("-").reverse().join(".")}</span></header>
-    {row.orders.map((order) => { const item = formValue(order); return <button type="button" key={order.id} onClick={() => onOpenForm(order)}><span><b>{order.approvalForm?.number || order.number}</b><small>{reportFormDate(order).split("-").reverse().join(".")} · {order.customerName}</small></span><span><b>{item.meters.toLocaleString("tr-TR", { maximumFractionDigits: 1 })} mt</b><small>{formatMoney(item.usd, "USD")} · {formatMoney(item.tryTotal, "TRY")}</small></span><Eye /></button>; })}
-    {row.deliveries.map((delivery) => <div className="sales-report-delivery-row" key={delivery.id}><span><b>{delivery.orderNumber}</b><small>{delivery.date.split("-").reverse().join(".")} · {delivery.customerName}</small></span><span><b>{delivery.meters.toLocaleString("tr-TR", { maximumFractionDigits: 1 })} mt teslim</b><small>{delivery.items.length} ürün · teslimat partisi</small></span><Truck /></div>)}
+    {row.orders.map((order) => {
+      const item = formValue(order);
+      return <button type="button" key={order.id} onClick={() => onOpenForm(order)}><span><b>{order.approvalForm?.number || order.number}</b><small>{reportFormDate(order).split("-").reverse().join(".")} · {order.customerName}</small></span>{countsByDelivery(order)
+        ? <small>Satış tutarı teslimat partilerinde</small>
+        : <span><b>{item.meters.toLocaleString("tr-TR", { maximumFractionDigits: 1 })} mt</b><small>{formatMoney(item.usd, "USD")} · {formatMoney(item.tryTotal, "TRY")}</small></span>}<Eye /></button>;
+    })}
+    {row.deliveries.map((delivery) => {
+      const value = deliveryValue(delivery);
+      const usd = value.usdMissing && !value.usd ? "—" : formatMoney(value.usd, "USD");
+      const tryTotal = value.tryMissing && !value.tryTotal ? "—" : formatMoney(value.tryTotal, "TRY");
+      return <div className="sales-report-delivery-row" key={delivery.id}><span><b>{delivery.orderNumber}</b><small>{delivery.date.split("-").reverse().join(".")} · {delivery.customerName}</small></span><span><b>{delivery.meters.toLocaleString("tr-TR", { maximumFractionDigits: 1 })} mt teslim</b><small>{delivery.prices.length ? `${usd} · ${tryTotal}` : "Fiyat kaydı yok"}{delivery.prices.length > 0 && (value.usdMissing || value.tryMissing) ? " · Kısmi tutar" : ""}</small></span><Truck /></div>;
+    })}
   </div>;
 }
 
