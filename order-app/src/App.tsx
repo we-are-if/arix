@@ -6721,8 +6721,7 @@ function SalesRepresentativeReport({ orders, operationalOrders, deliveryWaiting,
         return [{
           id: `${record.id}:${release.id}`,
           date,
-          representative: sourceOrders.map((order) => order.approvalForm?.salesRepresentative?.trim()).find(Boolean)
-            || record.salesRepresentative || linked?.createdBy || release.createdBy || record.createdBy || "Belirtilmemiş",
+          representative: record.salesRepresentative?.trim() || "Temsilci atanmamış",
           customerName: linked?.customerName || record.customerName,
           orderNumber: release.orderNumber,
           meters,
